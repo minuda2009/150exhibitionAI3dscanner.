@@ -523,6 +523,7 @@ def calibrate_turntable(
     calib["rotation_sign"] = int(rotation_sign)
 
     hspr_current = float(cfg["hardware"].get("halfsteps_per_plate_rev", 0.0) or 0.0)
+    calib["hspr_at_capture"] = hspr_current
     scale = estimate_turntable_scale(
         [rotation for _, rotation in accepted],
         [angle for angle, _ in accepted],

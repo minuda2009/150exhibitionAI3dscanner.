@@ -567,6 +567,34 @@ def _run_demo_scan_and_process(
     emitter.log("[DEMO MODE] Done! Result shown on Visitor screen.")
 
 
+def _parse_hspr(value: Any) -> Optional[float]:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0.0 else None
+
+
+def migrate_turntable_hspr(cfg: Dict[str, Any]) -> List[int]:
+    """Mark turntable calibrations captured with a different (or unknown) hspr as stale."""
+    current = float(cfg["hardware"]["halfsteps_per_plate_rev"])
+    stale: List[int] = []
+    for cam in cfg["hardware"]["cameras"]:
+        cid = int(cam["id"])
+        data = load_calib(cfg, cid)
+        if not data or "R_table" not in data:
+            continue
+        captured = _parse_hspr(data.get("hspr_at_capture"))
+        if captured is not None and abs(captured - current) <= max(1e-6, abs(current) * 1e-6):
+            continue
+        stale.append(cid)
+        if not data.get("turntable_stale"):
+            data["turntable_stale"] = True
+            data["turntable_check"] = None
+            save_calib(cfg, cid, data)
+    return stale
+
+
 def _normalize_client_ip(host: str) -> str:
     h = (host or "").strip()
     if h.startswith("::ffff:"):
@@ -694,6 +722,14 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     @app.on_event("startup")
     async def on_startup() -> None:
         hub.loop = asyncio.get_running_loop()
+
+        migrated = migrate_turntable_hspr(cfg)
+        if migrated:
+            hub.make_emitter().log(
+                "Turntable calibration is stale for camera(s) "
+                f"{', '.join(str(cid) for cid in migrated)}: captured with a different "
+                "turntable scale. Redo the turntable step."
+            )
 
         def sync_turntable_scale() -> None:
             if hub.state.get("demo_mode"):
@@ -878,6 +914,13 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     def apply_turntable(req: TurntableApplyRequest) -> Dict[str, Any]:
         return apply_turntable_hspr(req.hspr, measured=req.measured)
 
+    @app.post("/api/turntable/confirm")
+    def confirm_turntable() -> Dict[str, Any]:
+        if not cfg["hardware"].get("hspr_measured", False):
+            cfg["hardware"]["hspr_measured"] = True
+            save_config(cfg)
+        return {"hspr_measured": True}
+
     @app.post("/api/turntable/manual")
     def apply_turntable_manual(req: TurntableManualRequest) -> Dict[str, Any]:
         try:
@@ -1003,7 +1046,11 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
                 "staged_intrinsics": len(hub.calib_intrinsics_files[cid]),
                 "staged_laser_poses": len(hub.calib_laser_pairs[cid]),
             }
-        return {"cameras": cams}
+        return {
+            "cameras": cams,
+            "hspr_current": float(cfg["hardware"]["halfsteps_per_plate_rev"]),
+            "hspr_measured": bool(cfg["hardware"].get("hspr_measured", False)),
+        }
 
     @app.post("/api/calibration/{cam_id}/intrinsics/capture")
     def calib_capture_intrinsic(cam_id: int) -> Dict[str, Any]:

@@ -144,6 +144,8 @@ It is normal that the side camera can't see the board for part of the turn; it o
 
 **Turntable scale (automatic):** the sweep also measures how far the plate really turned. The Calibrate page shows each camera's estimate, for example `Commanded 360°, measured 352.4°, correction +2.2%`, and suggests the median. Click **Save correction** to write `halfsteps_per_plate_rev` to `config.json`, set `hspr_measured: true`, and send it to the controller. If the cameras disagree by more than 1%, the page asks for a second confirmation click. Saving marks **all three** turntable calibrations stale: redo Step B for cameras 1, 2 and 3 before scanning (lens and laser calibrations stay valid).
 
+Each turntable calibration records the scale it was captured with (`hspr_at_capture`). On start-up, a missing value or a value that differs from `config.json` marks that camera's turntable calibration stale automatically. If the median correction is under 0.3%, the page shows `Turntable scale confirmed (correction 0.1%)`, sets `hspr_measured: true`, and does not offer Save or mark anything stale.
+
 **Manual fallback:** if the sweep cannot get enough good poses, open the **System** page. Draw a line across the disk and the base, click **Turn exactly 1 revolution**, then enter how many degrees it stopped **short (+)** or **overshot (−)** and click **Save correction**. The formula is `new = old × 360 / (360 − degrees_short)`: a plate that stops short needs more steps. The default estimate is `57567.4124` half-steps per plate revolution, marked `"hspr_measured": false` until you measure it.
 
 **Step C — Laser plane:** put the board in the camera's laser line in at least **3 different positions**:

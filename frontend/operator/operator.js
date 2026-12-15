@@ -21,6 +21,7 @@ let hsprDisagree = false;
 let hsprConfirmArmed = false;
 let hsprDismissedAt = null;
 let hsprCheckAt = null;
+let hsprConfirmRequested = false;
 
 async function api(url, options = {}) {
   const resp = await fetch(url, options);
@@ -253,6 +254,10 @@ async function refreshCalibration() {
 
     $("staleWarningCalib").hidden = !anyStale;
 
+    if (latestCheckAt && latestCheckAt !== hsprCheckAt) {
+      hsprConfirmRequested = false;
+      hsprConfirmArmed = false;
+    }
     if (latestCheckAt) hsprCheckAt = latestCheckAt;
 
     const suggestions = valid.map((item) => item.hspr);
@@ -265,8 +270,17 @@ async function refreshCalibration() {
       hsprDisagree = spread > 0.01;
     }
 
+    const currentHspr = Number(data.hspr_current);
+    const medianCorrection =
+      hsprSuggestion != null && Number.isFinite(currentHspr) && currentHspr > 0
+        ? 100 * (hsprSuggestion / currentHspr - 1)
+        : null;
+    const confirmed = medianCorrection != null && Math.abs(medianCorrection) < 0.3;
+
     let text = "No usable estimate yet. Run the turntable sweep.";
-    if (hsprSuggestion != null) {
+    if (confirmed) {
+      text = `Turntable scale confirmed (correction ${Math.abs(medianCorrection).toFixed(1)}%).`;
+    } else if (hsprSuggestion != null) {
       const source = suggestions.length === 1 ? "1 camera" : `median of ${suggestions.length} cameras`;
       text = `Suggested ${hsprSuggestion.toFixed(1)} half-steps/rev (${source}).`;
       if (hsprDisagree) {
@@ -276,7 +290,25 @@ async function refreshCalibration() {
     $("hsprCheckText").textContent = text;
     $("hsprEstimates").innerHTML = estimateRows.join("");
     $("btnHsprSave").disabled = hsprSuggestion == null;
+    $("btnHsprSave").hidden = confirmed;
+    $("btnHsprDiscard").hidden = confirmed;
     if (!hsprConfirmArmed) $("btnHsprSave").textContent = "Save correction";
+
+    if (confirmed) {
+      hsprDismissedAt = null;
+      if (!data.hspr_measured && !hsprConfirmRequested) {
+        hsprConfirmRequested = true;
+        api("/api/turntable/confirm", { method: "POST" })
+          .then(() => {
+            refreshTurntable();
+            refreshCalibration();
+          })
+          .catch((err) => {
+            hsprConfirmRequested = false;
+            appendLog(err.message, "warn");
+          });
+      }
+    }
 
     const dismissed = hsprDismissedAt != null && hsprDismissedAt === hsprCheckAt;
     $("hsprCheckCard").hidden = estimateRows.length === 0 || dismissed;

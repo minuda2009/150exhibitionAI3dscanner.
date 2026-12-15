@@ -1,0 +1,95 @@
+"""
+tests/test_backend.py
+
+What it does:
+  Tests the startup turntable-scale migration and the demo-mode bypass of the
+  stale-calibration scan block, without real hardware.
+
+How to run:
+  python -m pytest tests/test_backend.py
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+import backend.server as server
+from scanner.common import load_config
+
+
+def _write_calib(path: Path, **extra) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {
+        "R_table": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        "t_table": [0.0, 0.0, 0.0],
+        "rotation_sign": 1,
+    }
+    data.update(extra)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _temp_cfg(tmp_path: Path) -> dict:
+    cfg = load_config()
+    cfg["paths"]["calib_dir"] = str(tmp_path / "calib")
+    cfg["paths"]["scans_dir"] = str(tmp_path / "scans")
+    cfg["paths"]["sample_ply"] = str(tmp_path / "demo.ply")
+    cfg["kiosk"]["demo_mode_default"] = False
+    cfg["server"]["trusted_ips"] = ["127.0.0.1", "testserver", "testclient"]
+    return cfg
+
+
+def test_migration_marks_unknown_or_different_hspr(tmp_path: Path) -> None:
+    cfg = _temp_cfg(tmp_path)
+    current = float(cfg["hardware"]["halfsteps_per_plate_rev"])
+    _write_calib(tmp_path / "calib" / "cam1.json", hspr_at_capture=current - 1000.0)
+    _write_calib(tmp_path / "calib" / "cam2.json", hspr_at_capture=current)
+    _write_calib(tmp_path / "calib" / "cam3.json")  # no hspr_at_capture = unknown
+
+    stale = server.migrate_turntable_hspr(cfg)
+
+    assert stale == [1, 3]
+    cam1 = json.loads((tmp_path / "calib" / "cam1.json").read_text())
+    cam2 = json.loads((tmp_path / "calib" / "cam2.json").read_text())
+    cam3 = json.loads((tmp_path / "calib" / "cam3.json").read_text())
+    assert cam1["turntable_stale"] is True
+    assert cam1["turntable_check"] is None
+    assert not cam2.get("turntable_stale")
+    assert cam3["turntable_stale"] is True
+
+
+def test_demo_mode_ignores_stale_turntable(tmp_path: Path, monkeypatch) -> None:
+    cfg = _temp_cfg(tmp_path)
+    _write_calib(
+        tmp_path / "calib" / "cam1.json",
+        hspr_at_capture=float(cfg["hardware"]["halfsteps_per_plate_rev"]),
+        turntable_stale=True,
+    )
+
+    class FakeHardware:
+        def __init__(self, cfg):
+            pass
+
+        def configure_turntable(self, hspr):
+            pass
+
+    monkeypatch.setattr(server, "HardwareClient", FakeHardware)
+    monkeypatch.setattr(
+        server.ScannerHub,
+        "start_background_job",
+        lambda self, name, target: None,
+    )
+
+    app = server.create_app(cfg)
+    with TestClient(app) as client:
+        blocked = client.post("/api/scan/start", json={"name": "real"})
+        assert blocked.status_code == 409
+        assert blocked.json()["detail"] == (
+            "Turntable scale changed. Redo the turntable step for all 3 cameras."
+        )
+
+        demo = client.post("/api/scan/start", json={"name": "demo", "demo": True})
+        assert demo.status_code == 200
+        assert demo.json()["demo"] is True
