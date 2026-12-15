@@ -18,6 +18,7 @@
  *   curl "http://192.168.4.1/status?key=triscan-local-key"
  *   curl "http://192.168.4.1/goto?deg=90&key=triscan-local-key"
  *   curl "http://192.168.4.1/step?deg=2&seq=1&key=triscan-local-key"
+ *   curl "http://192.168.4.1/config?hspr=57567.4124&key=triscan-local-key"
  *   curl "http://192.168.4.1/laser?id=1&on=1&key=triscan-local-key"
  *   curl "http://192.168.4.1/lights?on=1&key=triscan-local-key"
  *   curl "http://192.168.4.1/zero?key=triscan-local-key"
@@ -49,15 +50,18 @@ const IPAddress AP_SUBNET(255, 255, 255, 0);
 // Stepper motor (28BYJ-48 + ULN2003) pins
 const int STEPPER_PINS[4] = {25, 26, 27, 14};
 
-// 28BYJ-48 = 4096 half-steps per motor shaft revolution.
-// Friction drive: ~21 mm rubber O-ring wheel pressing 250 mm plate rim.
-// Editable if the wheel diameter is measured slightly differently.
-// A future /config?hspr= override must be refused while the coils are energised
-// or a move is running, and it must reset the zero (see P0 #2).
-const double HALFSTEPS_PER_PLATE_REV = 4096.0 * 250.0 / 21.0;
+// 28BYJ-48 = 4075.7728 half-steps per motor shaft revolution.
+// Drive: GT2 20T pulley (~12.2 mm OD) wrapped in a 2.75 mm O-ring, pressing the
+// 250 mm acrylic plate. Contact diameter ~17.7 mm. This is only an estimate:
+// the turntable calibration measures the real value and the backend sends it
+// with /config?hspr= at start-up and before each scan.
+const double DEFAULT_HALFSTEPS_PER_PLATE_REV = 4075.7728 * 250.0 / 17.7;
+double halfstepsPerPlateRev = DEFAULT_HALFSTEPS_PER_PLATE_REV;
 
 // A single /goto move is limited so a bad command cannot spin the plate wildly.
 const double MAX_GOTO_DEG = 90.0;
+// Rounding to half-steps can make an exact 90 deg segment look 0.004 deg long.
+const double MAX_GOTO_TOL_DEG = 0.05;
 
 // Delay between half-steps (microseconds) and post-move vibration settle time.
 const unsigned int STEP_DELAY_US = 1500;
@@ -105,13 +109,14 @@ bool hasLastStepSeq = false;
 bool laserState[3] = {false, false, false};
 bool lightsOn = false;
 bool coilsEnergized = false;
+bool moveInProgress = false;
 unsigned long lastCommandMs = 0;
 
 // ============================================================================
 // Hardware helpers
 // ============================================================================
 double getCurrentAngleDeg() {
-  return ((double)currentHalfSteps * 360.0) / HALFSTEPS_PER_PLATE_REV;
+  return ((double)currentHalfSteps * 360.0) / halfstepsPerPlateRev;
 }
 
 void writeStepperPhase(int idx) {
@@ -130,6 +135,7 @@ void releaseStepperCoils() {
 void stepForwardHalfSteps(long count) {
   if (count > 0) {
     coilsEnergized = true;
+    moveInProgress = true;
   }
   for (long s = 0; s < count; s++) {
     seqIndex = (seqIndex + 1) % 8;
@@ -141,6 +147,7 @@ void stepForwardHalfSteps(long count) {
     }
   }
   currentHalfSteps += count;
+  moveInProgress = false;
 }
 
 void setLaser(int idx0Based, bool on) {
@@ -184,7 +191,7 @@ void handleStatus() {
   snprintf(
     buf,
     sizeof(buf),
-    "angle=%.2f lasers=%d,%d,%d lights=%d halfsteps=%ld target=%.4f boot=%08lx reset=%d uptime_ms=%lu",
+    "angle=%.2f lasers=%d,%d,%d lights=%d halfsteps=%ld target=%.4f hspr=%.4f boot=%08lx reset=%d uptime_ms=%lu",
     getCurrentAngleDeg(),
     laserState[0] ? 1 : 0,
     laserState[1] ? 1 : 0,
@@ -192,6 +199,7 @@ void handleStatus() {
     lightsOn ? 1 : 0,
     currentHalfSteps,
     targetAngleDeg,
+    halfstepsPerPlateRev,
     (unsigned long)bootId,
     (int)resetReason,
     (unsigned long)millis()
@@ -228,7 +236,7 @@ void handleStep() {
   }
 
   targetAngleDeg += stepDeg;
-  long targetHalfSteps = lround(targetAngleDeg * HALFSTEPS_PER_PLATE_REV / 360.0);
+  long targetHalfSteps = lround(targetAngleDeg * halfstepsPerPlateRev / 360.0);
   long deltaSteps = targetHalfSteps - currentHalfSteps;
 
   if (deltaSteps > 0) {
@@ -259,12 +267,12 @@ void handleGoto() {
 
   double currentDeg = getCurrentAngleDeg();
   // Absolute target, so repeating the same request after a lost reply does not move again.
-  if (targetDeg - currentDeg > MAX_GOTO_DEG) {
+  if (targetDeg - currentDeg > MAX_GOTO_DEG + MAX_GOTO_TOL_DEG) {
     server.send(400, "text/plain", "error single move above 90 deg");
     return;
   }
 
-  long targetHalfSteps = lround(targetDeg * HALFSTEPS_PER_PLATE_REV / 360.0);
+  long targetHalfSteps = lround(targetDeg * halfstepsPerPlateRev / 360.0);
   long deltaSteps = targetHalfSteps - currentHalfSteps;
   if (deltaSteps < -1) {
     server.send(400, "text/plain", "error target is behind current angle");
@@ -281,6 +289,34 @@ void handleGoto() {
 
   char buf[48];
   snprintf(buf, sizeof(buf), "done %.2f", getCurrentAngleDeg());
+  server.send(200, "text/plain", buf);
+}
+
+void handleConfig() {
+  if (!isAuthorized()) return;
+  if (!server.hasArg("hspr")) {
+    server.send(400, "text/plain", "error missing hspr parameter");
+    return;
+  }
+
+  double hspr = server.arg("hspr").toDouble();
+  if (hspr < 1000.0 || hspr > 200000.0) {
+    server.send(400, "text/plain", "error hspr must satisfy 1000 <= hspr <= 200000");
+    return;
+  }
+  // Changing the scale resets the zero, so never do it while the drive is live.
+  if (coilsEnergized || moveInProgress) {
+    server.send(409, "text/plain", "error coils energised or move running; release the motor first");
+    return;
+  }
+
+  halfstepsPerPlateRev = hspr;
+  targetAngleDeg = 0.0;
+  currentHalfSteps = 0;
+  hasLastStepSeq = false;
+
+  char buf[64];
+  snprintf(buf, sizeof(buf), "ok config hspr=%.4f angle=0.00", halfstepsPerPlateRev);
   server.send(200, "text/plain", buf);
 }
 
@@ -393,6 +429,7 @@ void setup() {
   server.on("/status", HTTP_GET, handleStatus);
   server.on("/goto", HTTP_GET, handleGoto);
   server.on("/step", HTTP_GET, handleStep);
+  server.on("/config", HTTP_GET, handleConfig);
   server.on("/laser", HTTP_GET, handleLaser);
   server.on("/lights", HTTP_GET, handleLights);
   server.on("/zero", HTTP_GET, handleZero);

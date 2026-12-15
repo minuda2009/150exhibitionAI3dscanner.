@@ -36,6 +36,7 @@ TriScan is a benchtop 3D scanner built around a **clear 250 mm acrylic turntable
 2. Flash **`firmware/controller/controller.ino`** to the **ESP32-WROOM-32** (`Board: ESP32 Dev Module`).
    - It creates Wi-Fi AP **`Scanner3D`** (password **`scan12345`**) at **`192.168.4.1`**.
    - Hardware control commands require `?key=<secret>` matching `hardware.api_secret` in `config.json` (default `"triscan-local-key"`), and a built-in **30 s safety watchdog** automatically switches all lasers and LEDs OFF and releases the motor if no command arrives for 30 s.
+   - The laptop sends the measured turntable scale with `/config?hspr=...` at start-up and before each scan. Re-flash this sketch after updating the software: `/config` is refused while the motor coils are energised or a move is running, so the backend releases the motor first and then re-zeroes the plate.
    - If your 5V relay board is active-low, change `LIGHTS_ACTIVE_LEVEL = LOW;` near the top of `controller.ino`.
 3. Flash **`firmware/camera/camera.ino`** three times to the three **ESP32-CAM (AI-Thinker)** boards:
    - Before each upload, edit `#define CAM_ID 1`, then `2`, then `3`.
@@ -140,6 +141,10 @@ Use the **Calibration Wizard** on the Operator screen (or `python -m scanner.cal
 | Cam 3 (bottom) | **Small** board lying **flat, face-DOWN** on the acrylic, inside the centre hole |
 
 It is normal that the side camera can't see the board for part of the turn; it only needs about 5 good photos. The software checks which way the plate turns, the turntable axis, and the plate's top surface.
+
+**Turntable scale (automatic):** the sweep also measures how far the plate really turned. The Calibrate page shows each camera's estimate, for example `Commanded 360°, measured 352.4°, correction +2.2%`, and suggests the median. Click **Save correction** to write `halfsteps_per_plate_rev` to `config.json`, set `hspr_measured: true`, and send it to the controller. If the cameras disagree by more than 1%, the page asks for a second confirmation click. Saving marks **all three** turntable calibrations stale: redo Step B for cameras 1, 2 and 3 before scanning (lens and laser calibrations stay valid).
+
+**Manual fallback:** if the sweep cannot get enough good poses, open the **System** page. Draw a line across the disk and the base, click **Turn exactly 1 revolution**, then enter how many degrees it stopped **short (+)** or **overshot (−)** and click **Save correction**. The formula is `new = old × 360 / (360 − degrees_short)`: a plate that stops short needs more steps. The default estimate is `57567.4124` half-steps per plate revolution, marked `"hspr_measured": false` until you measure it.
 
 **Step C — Laser plane:** put the board in the camera's laser line in at least **3 different positions**:
 - Cam 1: board flat at 3 heights (on 0, 25 and 50 mm spacers).

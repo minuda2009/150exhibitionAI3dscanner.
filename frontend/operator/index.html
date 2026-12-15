@@ -158,6 +158,8 @@
                   </label>
                 </div>
 
+                <p class="note" id="hsprWarning" hidden>Turntable not measured yet, angles may be off.</p>
+                <p class="note" id="staleWarning" hidden>Turntable scale changed. Redo the turntable step for all 3 cameras.</p>
                 <button id="btnStartScan" class="btn btn-start">Start scan</button>
                 <div class="btn-pair">
                   <button id="btnPauseScan" class="btn btn-quiet">Pause</button>
@@ -177,6 +179,7 @@
 
           <!-- ---------- CALIBRATE ---------- -->
           <section class="view" data-view="calibrate">
+            <p class="note" id="staleWarningCalib" hidden>Turntable scale changed. Redo the turntable step for all 3 cameras.</p>
             <div class="card">
               <div class="card-head">
                 <h2>Which camera?</h2>
@@ -219,6 +222,15 @@
             <div class="card">
               <div class="card-head"><h2>Calibration status</h2></div>
               <div class="calib-table" id="calibStatusTable">Loading…</div>
+            </div>
+            <div class="card" id="hsprCheckCard" hidden>
+              <div class="card-head"><h2>Turntable scale</h2></div>
+              <div class="calib-table" id="hsprEstimates"></div>
+              <p class="note" id="hsprCheckText"></p>
+              <div class="step-actions">
+                <button id="btnHsprSave" class="btn btn-primary">Save correction</button>
+                <button id="btnHsprDiscard" class="btn btn-quiet">Discard</button>
+              </div>
             </div>
           </section>
 
@@ -301,6 +313,17 @@
                   <div>Scanner Wi-Fi: checking…</div>
                   <div>Internet: checking…</div>
                 </div>
+              </div>
+              <div class="card">
+                <div class="card-head"><h2>Turntable scale</h2></div>
+                <p class="note">Draw a line across the disk and the base. Press Turn. Enter how many degrees it stopped short (+) or overshot (−).</p>
+                <button id="btnTurnRevolution" class="btn btn-quiet">Turn exactly 1 revolution</button>
+                <div class="field">
+                  <label for="hsprErrorInput">Degrees short (+) or over (−)</label>
+                  <input type="text" inputmode="decimal" id="hsprErrorInput" placeholder="0.0" />
+                </div>
+                <button id="btnHsprManualSave" class="btn btn-primary">Save correction</button>
+                <p class="note" id="hsprManualResult"></p>
               </div>
               <div class="card">
                 <div class="card-head"><h2>Before doors open</h2></div>

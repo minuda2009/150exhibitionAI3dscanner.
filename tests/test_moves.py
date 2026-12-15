@@ -60,6 +60,8 @@ class FakeController:
         self.drop_before_move = False
         self.drop_after_move = False
         self.goto_supported = True
+        self.coils_energized = False
+        self.move_in_progress = False
 
     def angle(self) -> float:
         return self.halfsteps * 360.0 / self.hspr
@@ -68,7 +70,8 @@ class FakeController:
         return (
             f"angle={self.angle():.2f} lasers={int(self.lasers[0])},{int(self.lasers[1])},"
             f"{int(self.lasers[2])} lights={int(self.lights)} halfsteps={self.halfsteps} "
-            f"target={self.target:.4f} boot={self.boot} reset={self.reset_reason} uptime_ms=1234"
+            f"target={self.target:.4f} hspr={self.hspr:.4f} boot={self.boot} "
+            f"reset={self.reset_reason} uptime_ms=1234"
         )
 
     def get(self, url: str, timeout=None) -> FakeResponse:
@@ -87,6 +90,7 @@ class FakeController:
         if path == "/all_off":
             self.lasers = [False, False, False]
             self.lights = False
+            self.coils_energized = False
             self.all_off_calls += 1
             return FakeResponse(200, "ok all_off")
         if path == "/laser":
@@ -96,7 +100,18 @@ class FakeController:
             self.lights = query["on"] == "1"
             return FakeResponse(200, "ok")
         if path == "/release":
+            self.coils_energized = False
             return FakeResponse(200, "ok released")
+        if path == "/config":
+            if self.coils_energized or self.move_in_progress:
+                return FakeResponse(409, "error coils energised or move running; release the motor first")
+            value = float(query["hspr"])
+            if not 1000.0 <= value <= 200000.0:
+                return FakeResponse(400, "error hspr must satisfy 1000 <= hspr <= 200000")
+            self.hspr = value
+            self.halfsteps = 0
+            self.target = 0.0
+            return FakeResponse(200, f"ok config hspr={value:.4f} angle=0.00")
         if path == "/goto":
             if not self.goto_supported:
                 return FakeResponse(404, "error unknown endpoint")
@@ -113,7 +128,7 @@ class FakeController:
 
         if absolute:
             self.goto_targets.append(value)
-            if value - self.angle() > 90.0:
+            if value - self.angle() > 90.05:
                 return FakeResponse(400, "error single move above 90 deg")
             target_halfsteps = round(value * self.hspr / 360.0)
             delta = target_halfsteps - self.halfsteps
@@ -122,12 +137,14 @@ class FakeController:
             if delta > 0:
                 self.halfsteps += delta
                 self.moves += 1
+                self.coils_energized = True
             self.target = value
         else:
             delta = round(value * self.hspr / 360.0)
             if delta > 0:
                 self.halfsteps += delta
                 self.moves += 1
+                self.coils_energized = True
             self.target = self.angle()
 
         if self.drop_after_move:
@@ -217,6 +234,33 @@ def test_single_move_above_90_deg_is_refused(client_and_fake) -> None:
     client, _fake = client_and_fake
     with pytest.raises(ValueError):
         client.goto_deg(91.0)
+
+
+def test_exact_quarter_turns_cover_one_revolution(client_and_fake) -> None:
+    client, fake = client_and_fake
+    client.zero_plate()
+
+    for target in (90.0, 180.0, 270.0, 360.0):
+        client.goto_deg(target)
+
+    assert fake.moves == 4
+    assert fake.angle() == pytest.approx(360.0, abs=0.01)
+
+
+def test_config_refused_during_a_move_or_with_coils_energised(client_and_fake) -> None:
+    client, fake = client_and_fake
+    client.zero_plate()
+    client.goto_deg(2.0)  # leaves the coils energised, like the real controller
+    fake.move_in_progress = True
+
+    with pytest.raises(RuntimeError, match="release the motor"):
+        client.set_hspr(58000.0)
+
+    fake.move_in_progress = False
+    client.configure_turntable(58000.0)  # release, config, zero
+    assert fake.hspr == pytest.approx(58000.0)
+    assert fake.halfsteps == 0
+    assert fake.coils_energized is False
 
 
 def test_old_firmware_falls_back_to_step_with_warning(client_and_fake, caplog) -> None:

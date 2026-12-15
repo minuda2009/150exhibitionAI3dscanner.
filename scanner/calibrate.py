@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -240,6 +241,93 @@ def _orient_up_normal(
     return n if dot_cam > 0.0 else -n
 
 
+def estimate_turntable_scale(
+    pose_rotations: Sequence[np.ndarray],
+    pose_angles: Sequence[float],
+    axis_cam: np.ndarray,
+    hspr_current: float,
+    max_deviation_deg: float = 15.0,
+    min_pairs: int = 5,
+    min_total_commanded_deg: float = 300.0,
+    max_gap_deg: float = 90.0,
+) -> Dict[str, Any]:
+    """
+    Compare the commanded plate angle with the angle measured from the board poses.
+
+    The board is fixed to the plate, so the relative rotation between two poses is a
+    rotation about the turntable axis. The median ratio (measured / commanded) is the
+    scale error: hspr_true = hspr_current / ratio. Pairs that disagree by more than
+    max_deviation_deg are rejected, which catches the 180-degree corner-order flip on
+    a symmetric checkerboard.
+    """
+    if len(pose_rotations) != len(pose_angles) or len(pose_angles) < 2:
+        return {"error": "not enough data: need at least 2 poses"}
+
+    order = np.argsort(np.asarray(pose_angles, dtype=np.float64))
+    axis = np.asarray(axis_cam, dtype=np.float64)
+    axis_norm = float(np.linalg.norm(axis))
+    if axis_norm < 1e-9:
+        return {"error": "not enough data: invalid turntable axis"}
+    axis = axis / axis_norm
+
+    ratios: List[float] = []
+    residuals: List[Tuple[float, float]] = []
+    rejected = 0
+    total_commanded = 0.0
+
+    for i in range(len(order) - 1):
+        k0, k1 = int(order[i]), int(order[i + 1])
+        commanded = float(pose_angles[k1]) - float(pose_angles[k0])
+        if commanded <= 1e-3 or commanded > max_gap_deg:
+            continue
+        r0 = np.asarray(pose_rotations[k0], dtype=np.float64)
+        r1 = np.asarray(pose_rotations[k1], dtype=np.float64)
+        r_rel = r1 @ r0.T
+        cos_a = float(np.clip((np.trace(r_rel) - 1.0) / 2.0, -1.0, 1.0))
+        angle = float(np.degrees(np.arccos(cos_a)))
+        rvec, _ = cv2.Rodrigues(r_rel)
+        rot_axis = rvec.reshape(3)
+        if float(np.linalg.norm(rot_axis)) < 1e-9:
+            continue
+        sign = 1.0 if float(np.dot(rot_axis, axis)) >= 0.0 else -1.0
+        measured = sign * angle
+        if abs(measured - commanded) > max_deviation_deg:
+            rejected += 1
+            continue
+        ratios.append(measured / commanded)
+        residuals.append((commanded, measured))
+        total_commanded += commanded
+
+    if len(ratios) < min_pairs or total_commanded < min_total_commanded_deg:
+        return {
+            "error": (
+                f"not enough data: {len(ratios)} good pairs covering "
+                f"{total_commanded:.0f} deg (need {min_pairs} pairs and "
+                f"{min_total_commanded_deg:.0f} deg)"
+            ),
+            "pairs": len(ratios),
+            "rejected_pairs": rejected,
+            "total_commanded_deg": round(total_commanded, 1),
+        }
+
+    slope = float(np.median(ratios))
+    if slope <= 0.0:
+        return {"error": "not enough data: measured rotation is zero"}
+    rms = float(
+        np.sqrt(np.mean([(measured - slope * commanded) ** 2 for commanded, measured in residuals]))
+    )
+    return {
+        "slope": slope,
+        "measured_deg": 360.0 * slope,
+        "correction_pct": 100.0 * (1.0 / slope - 1.0),
+        "hspr_suggested": float(hspr_current) / slope,
+        "pairs": len(ratios),
+        "rejected_pairs": rejected,
+        "total_commanded_deg": round(total_commanded, 1),
+        "rms_deg": rms,
+    }
+
+
 def calibrate_turntable(
     cfg: Dict[str, Any],
     cam_id: int,
@@ -433,6 +521,26 @@ def calibrate_turntable(
     calib["R_table"] = r_table.tolist()
     calib["t_table"] = t_table.tolist()
     calib["rotation_sign"] = int(rotation_sign)
+
+    hspr_current = float(cfg["hardware"].get("halfsteps_per_plate_rev", 0.0) or 0.0)
+    scale = estimate_turntable_scale(
+        [rotation for _, rotation in accepted],
+        [angle for angle, _ in accepted],
+        z_cam,
+        hspr_current,
+    )
+    scale["commanded_deg"] = 360.0
+    scale["at"] = datetime.now().isoformat(timespec="seconds")
+    calib["turntable_check"] = scale
+    calib["turntable_stale"] = False
+    if "error" in scale:
+        emitter.log(f"Cam {cam_id} turntable scale check: {scale['error']}", level="warn")
+    else:
+        emitter.log(
+            f"Cam {cam_id} turntable scale: commanded 360 deg, measured "
+            f"{scale['measured_deg']:.1f} deg, correction {scale['correction_pct']:+.1f}% "
+            f"({scale['pairs']} pairs, {scale['rejected_pairs']} rejected)"
+        )
     errors = calib.get("errors", {})
     errors["turntable_radial_std_mm"] = round(radial_std_mm, 3)
     errors["turntable_plane_std_mm"] = round(plane_std_mm, 3)
@@ -623,33 +731,35 @@ def capture_turntable_sweep(
     client = HardwareClient(cfg)
     client.set_laser(0, False)
     client.set_lights(True)
-    client.zero_plate()
+    client.configure_turntable(float(cfg["hardware"]["halfsteps_per_plate_rev"]))
     client.unlock_camera(cam_id)
     time.sleep(float(cfg["scan"]["exposure_settle_s"]))
     client.lock_camera(cam_id)
 
     pairs: List[Tuple[Path, float]] = []
-    angle_deg = 0.0
     target_deg = 0.0
     try:
         for idx in range(steps):
             jpg = client.capture_jpeg(cam_id)
-            p = out_dir / f"tt_{idx:02d}_{angle_deg:06.2f}.jpg"
+            p = out_dir / f"tt_{idx:02d}_{target_deg:06.2f}.jpg"
             p.write_bytes(jpg)
-            pairs.append((p, angle_deg))
-            emitter.emit("angle", angle_deg=angle_deg)
+            # Store the COMMANDED angle: the scale fit compares it with the angle
+            # measured from the board poses. Storing the controller's own angle
+            # would hide the slip and always report a 1.0 ratio.
+            pairs.append((p, target_deg))
+            emitter.emit("angle", angle_deg=target_deg)
             emitter.emit(
                 "progress",
                 percent=round((idx + 1) / steps * 100.0, 1),
-                message=f"Turntable calibration photo {idx + 1}/{steps} ({angle_deg:.1f} deg)",
+                message=f"Turntable calibration photo {idx + 1}/{steps} ({target_deg:.1f} deg)",
             )
             if idx < steps - 1:
                 target_deg += step_deg
-                angle_deg = client.goto_deg(target_deg)
-                if abs(angle_deg - target_deg) > 0.3:
+                measured_deg = client.goto_deg(target_deg)
+                if abs(measured_deg - target_deg) > 0.3:
                     emitter.log(
-                        f"Turntable target {target_deg:.2f} deg but measured {angle_deg:.2f} deg. "
-                        "Check the O-ring drive.",
+                        f"Turntable target {target_deg:.2f} deg but controller reports "
+                        f"{measured_deg:.2f} deg. Check the O-ring drive.",
                         level="warn",
                     )
     finally:

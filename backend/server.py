@@ -63,7 +63,10 @@ from scanner.common import (
     load_calib,
     load_config,
     load_ply_points,
+    manual_hspr_correction,
     resolve_project_path,
+    save_calib,
+    save_config,
     save_ply_points,
 )
 from scanner.laser_scan import run_laser_scan
@@ -90,6 +93,15 @@ class HardwareToggleRequest(BaseModel):
 
 class StepRequest(BaseModel):
     deg: float = 2.0
+
+
+class TurntableApplyRequest(BaseModel):
+    hspr: float
+    measured: bool = True
+
+
+class TurntableManualRequest(BaseModel):
+    degrees_short: float
 
 
 class QuizSubmitRequest(BaseModel):
@@ -346,6 +358,7 @@ class ScannerHub:
         self.job_lock = threading.Lock()
         self.active_job: Optional[str] = None
         self.scan_control: Optional[ScanControl] = None
+        self.last_turn: Optional[Dict[str, Any]] = None
 
         # Calibration staging buckets per camera
         self.calib_intrinsics_files: Dict[int, List[Path]] = {1: [], 2: [], 3: []}
@@ -589,6 +602,66 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     _, scans_dir = ensure_runtime_dirs(cfg)
     _ensure_demo_sample_ply(resolve_project_path(cfg["paths"]["sample_ply"]))
 
+    def turntable_stale_cameras() -> List[int]:
+        stale: List[int] = []
+        for cam in cfg["hardware"]["cameras"]:
+            cid = int(cam["id"])
+            data = load_calib(cfg, cid)
+            if data and data.get("turntable_stale"):
+                stale.append(cid)
+        return stale
+
+    def mark_turntable_stale() -> List[int]:
+        stale: List[int] = []
+        for cam in cfg["hardware"]["cameras"]:
+            cid = int(cam["id"])
+            data = load_calib(cfg, cid)
+            if data and "R_table" in data:
+                data["turntable_stale"] = True
+                data["turntable_check"] = None
+                save_calib(cfg, cid, data)
+                stale.append(cid)
+        return stale
+
+    def apply_turntable_hspr(new_hspr: float, measured: bool = True) -> Dict[str, Any]:
+        if hub.active_job is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Busy running '{hub.active_job}'. Wait or stop it first.",
+            )
+        value = float(new_hspr)
+        if not 1000.0 <= value <= 200000.0:
+            raise HTTPException(status_code=400, detail="hspr must be between 1000 and 200000.")
+        old = float(cfg["hardware"]["halfsteps_per_plate_rev"])
+        changed = abs(value - old) > max(1e-9, old * 1e-6)
+
+        cfg["hardware"]["halfsteps_per_plate_rev"] = value
+        cfg["hardware"]["hspr_measured"] = bool(measured)
+        save_config(cfg)
+        stale = mark_turntable_stale() if changed else []
+
+        pushed = False
+        warning = ""
+        if not hub.state.get("demo_mode", False):
+            try:
+                HardwareClient(cfg).configure_turntable(value)
+                pushed = True
+            except Exception as exc:
+                warning = str(exc)
+                hub.make_emitter().log(
+                    f"Turntable scale saved, but the controller did not accept it: {exc}",
+                    level="warn",
+                )
+
+        return {
+            "saved": True,
+            "halfsteps_per_plate_rev": value,
+            "hspr_measured": bool(measured),
+            "pushed": pushed,
+            "warning": warning,
+            "stale_cameras": stale,
+        }
+
     trusted_ips = {"127.0.0.1"} | {
         _normalize_client_ip(str(ip))
         for ip in cfg.get("server", {}).get("trusted_ips", ["127.0.0.1", "10.0.0.2"])
@@ -599,6 +672,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
         "/api/calibration/",
         "/api/process/",
         "/api/visitor/",
+        "/api/turntable",
         "/api/demo",
     )
 
@@ -620,6 +694,21 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     @app.on_event("startup")
     async def on_startup() -> None:
         hub.loop = asyncio.get_running_loop()
+
+        def sync_turntable_scale() -> None:
+            if hub.state.get("demo_mode"):
+                return
+            try:
+                HardwareClient(cfg).configure_turntable(
+                    float(cfg["hardware"]["halfsteps_per_plate_rev"])
+                )
+            except Exception as exc:
+                hub.make_emitter().log(
+                    f"Turntable scale not sent to the controller at start-up: {exc}",
+                    level="warn",
+                )
+
+        threading.Thread(target=sync_turntable_scale, daemon=True).start()
 
     @app.on_event("shutdown")
     async def on_shutdown() -> None:
@@ -763,6 +852,73 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
         return {"ok": True}
 
     # -------------------------------------------------------------------------
+    # Turntable scale
+    # -------------------------------------------------------------------------
+    @app.get("/api/turntable")
+    def get_turntable() -> Dict[str, Any]:
+        hspr = float(cfg["hardware"]["halfsteps_per_plate_rev"])
+        active: Optional[float] = None
+        if not hub.state["demo_mode"]:
+            client = HardwareClient(cfg)
+            # One short ping first: /status retries three times and would stall the poll.
+            if client.ping_controller():
+                try:
+                    active = client.get_status(timeout_s=1.0).hspr
+                except Exception:
+                    active = None
+        return {
+            "halfsteps_per_plate_rev": hspr,
+            "hspr_measured": bool(cfg["hardware"].get("hspr_measured", False)),
+            "active_hspr": active,
+            "stale_cameras": turntable_stale_cameras(),
+            "last_turn": hub.last_turn,
+        }
+
+    @app.post("/api/turntable/apply")
+    def apply_turntable(req: TurntableApplyRequest) -> Dict[str, Any]:
+        return apply_turntable_hspr(req.hspr, measured=req.measured)
+
+    @app.post("/api/turntable/manual")
+    def apply_turntable_manual(req: TurntableManualRequest) -> Dict[str, Any]:
+        try:
+            new = manual_hspr_correction(
+                float(cfg["hardware"]["halfsteps_per_plate_rev"]), req.degrees_short
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return apply_turntable_hspr(new, measured=True)
+
+    @app.post("/api/turntable/turn-revolution")
+    def turn_revolution() -> Dict[str, Any]:
+        def job(emitter: EventEmitter) -> None:
+            hub.last_turn = None
+            client = HardwareClient(cfg)
+            try:
+                client.configure_turntable(float(cfg["hardware"]["halfsteps_per_plate_rev"]))
+                for target in (90.0, 180.0, 270.0, 360.0):
+                    client.goto_deg(target)
+                    emitter.emit(
+                        "progress",
+                        {"percent": target / 3.6, "message": f"Turned {target:.0f}° of 360°"},
+                    )
+                hub.last_turn = {
+                    "done": True,
+                    "commanded_deg": 360.0,
+                    "at": datetime.now().isoformat(timespec="seconds"),
+                }
+                emitter.log(
+                    "One full revolution finished. Enter how many degrees it stopped short or over."
+                )
+            finally:
+                try:
+                    client.all_off()
+                except Exception:
+                    pass
+
+        hub.start_background_job("turntable_rev", job)
+        return {"started": True}
+
+    # -------------------------------------------------------------------------
     # Scan control
     # -------------------------------------------------------------------------
     @app.post("/api/scan/start")
@@ -773,6 +929,11 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
             raise HTTPException(status_code=400, detail="Invalid scan name.")
 
         use_demo = bool(req.demo or hub.state["demo_mode"])
+        if not use_demo and turntable_stale_cameras():
+            raise HTTPException(
+                status_code=409,
+                detail="Turntable scale changed. Redo the turntable step for all 3 cameras.",
+            )
         hub.state["demo_mode"] = use_demo
         control = ScanControl()
         hub.scan_control = control
@@ -837,6 +998,8 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
                 "has_turntable": bool(data and "R_table" in data),
                 "has_laser": bool(data and "laser_plane" in data),
                 "errors": data.get("errors", {}) if data else {},
+                "turntable_check": data.get("turntable_check") if data else None,
+                "turntable_stale": bool(data.get("turntable_stale", False)) if data else False,
                 "staged_intrinsics": len(hub.calib_intrinsics_files[cid]),
                 "staged_laser_poses": len(hub.calib_laser_pairs[cid]),
             }

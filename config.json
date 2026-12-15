@@ -11,7 +11,7 @@
     "capture_retries": 3,
     "retry_delay_s": 0.4,
     "settle_ms": 500,
-    "halfsteps_per_plate_rev": 48761.90476190476,
+    "halfsteps_per_plate_rev": 57567.4124,
     "lights_active_high": true,
     "api_secret": "triscan-local-key",
     "cameras": [
@@ -67,7 +67,8 @@
         },
         "image_upside_down": false
       }
-    ]
+    ],
+    "hspr_measured": false
   },
   "scan": {
     "full_step_deg": 2.0,

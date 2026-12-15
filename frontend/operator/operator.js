@@ -16,6 +16,11 @@ const $ = (id) => document.getElementById(id);
 
 let ws = null;
 let laserStates = { 1: false, 2: false, 3: false };
+let hsprSuggestion = null;
+let hsprDisagree = false;
+let hsprConfirmArmed = false;
+let hsprDismissedAt = null;
+let hsprCheckAt = null;
 
 async function api(url, options = {}) {
   const resp = await fetch(url, options);
@@ -192,6 +197,12 @@ async function refreshChecklist(chargerPlugged) {
     .join("");
 }
 
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
 async function refreshCalibration() {
   try {
     const data = await api("/api/calibration/status");
@@ -209,8 +220,82 @@ async function refreshCalibration() {
         </div>`;
     });
     $("calibStatusTable").innerHTML = rows.join("");
+
+    let anyStale = false;
+    let latestCheckAt = "";
+    const estimateRows = [];
+    const valid = [];
+    Object.entries(data.cameras).forEach(([cid, info]) => {
+      if (info.turntable_stale) anyStale = true;
+      const check = info.turntable_check;
+      if (!check) return;
+      if (check.at && check.at > latestCheckAt) latestCheckAt = check.at;
+      if (check.error) {
+        estimateRows.push(`
+          <div class="calib-row">
+            <strong>Cam ${cid}</strong>
+            <span>${check.error}</span>
+          </div>`);
+        return;
+      }
+      const measured = Number(check.measured_deg);
+      const correction = Number(check.correction_pct);
+      const suggested = Number(check.hspr_suggested);
+      estimateRows.push(`
+        <div class="calib-row">
+          <strong>Cam ${cid}</strong>
+          <span>Commanded 360°, measured ${measured.toFixed(1)}°, correction ${correction >= 0 ? "+" : ""}${correction.toFixed(1)}% (${check.pairs} pairs, ${check.rejected_pairs} rejected)</span>
+        </div>`);
+      if (Number.isFinite(suggested)) {
+        valid.push({ hspr: suggested, at: check.at || "" });
+      }
+    });
+
+    $("staleWarningCalib").hidden = !anyStale;
+
+    if (latestCheckAt) hsprCheckAt = latestCheckAt;
+
+    const suggestions = valid.map((item) => item.hspr);
+    const previousSuggestion = hsprSuggestion;
+    hsprSuggestion = suggestions.length ? (suggestions.length === 1 ? suggestions[0] : median(suggestions)) : null;
+    if (previousSuggestion !== hsprSuggestion) hsprConfirmArmed = false;
+    hsprDisagree = false;
+    if (suggestions.length > 1) {
+      const spread = (Math.max(...suggestions) - Math.min(...suggestions)) / hsprSuggestion;
+      hsprDisagree = spread > 0.01;
+    }
+
+    let text = "No usable estimate yet. Run the turntable sweep.";
+    if (hsprSuggestion != null) {
+      const source = suggestions.length === 1 ? "1 camera" : `median of ${suggestions.length} cameras`;
+      text = `Suggested ${hsprSuggestion.toFixed(1)} half-steps/rev (${source}).`;
+      if (hsprDisagree) {
+        text += " Cameras disagree by more than 1%. Check the board and run the sweep again, or click Save twice to use the median.";
+      }
+    }
+    $("hsprCheckText").textContent = text;
+    $("hsprEstimates").innerHTML = estimateRows.join("");
+    $("btnHsprSave").disabled = hsprSuggestion == null;
+    if (!hsprConfirmArmed) $("btnHsprSave").textContent = "Save correction";
+
+    const dismissed = hsprDismissedAt != null && hsprDismissedAt === hsprCheckAt;
+    $("hsprCheckCard").hidden = estimateRows.length === 0 || dismissed;
   } catch (err) {
     appendLog(`Calibration status error: ${err.message}`, "warn");
+  }
+}
+
+async function refreshTurntable() {
+  try {
+    const data = await api("/api/turntable");
+    $("hsprWarning").hidden = data.hspr_measured === true;
+    $("staleWarning").hidden = !(data.stale_cameras || []).length;
+    if (data.last_turn && data.last_turn.done) {
+      $("hsprManualResult").textContent =
+        "Turn finished. Enter how many degrees it stopped short or over, then save.";
+    }
+  } catch (err) {
+    // Leave the last known warnings in place while the backend is busy or offline.
   }
 }
 
@@ -343,6 +428,73 @@ function wireEvents() {
   $("btnZero").onclick = () => api("/api/hardware/zero", { method: "POST" });
   $("btnRelease").onclick = () => api("/api/hardware/release", { method: "POST" });
 
+  // Turntable scale
+  $("btnHsprSave").onclick = async () => {
+    if (hsprSuggestion == null) return;
+    if (hsprDisagree && !hsprConfirmArmed) {
+      hsprConfirmArmed = true;
+      $("btnHsprSave").textContent = "Click again to save anyway";
+      appendLog("Cameras disagree by more than 1%. Click Save again to use the median.", "warn");
+      return;
+    }
+    try {
+      const r = await api("/api/turntable/apply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hspr: hsprSuggestion }),
+      });
+      appendLog(`Turntable scale saved: ${Number(r.halfsteps_per_plate_rev).toFixed(1)} half-steps/rev.`);
+      if (r.warning) appendLog(r.warning, "warn");
+      if ((r.stale_cameras || []).length) {
+        appendLog("Turntable scale changed. Redo the turntable step for all 3 cameras.", "warn");
+      }
+      hsprConfirmArmed = false;
+      $("btnHsprSave").textContent = "Save correction";
+      refreshTurntable();
+      refreshCalibration();
+    } catch (err) {
+      appendLog(err.message, "error");
+    }
+  };
+  $("btnHsprDiscard").onclick = () => {
+    hsprDismissedAt = hsprCheckAt;
+    $("hsprCheckCard").hidden = true;
+    hsprConfirmArmed = false;
+    $("btnHsprSave").textContent = "Save correction";
+  };
+  $("btnTurnRevolution").onclick = async () => {
+    try {
+      await api("/api/turntable/turn-revolution", { method: "POST" });
+      appendLog("Turning exactly one revolution. Wait for it to finish, then read the line.");
+      $("hsprManualResult").textContent = "Turning…";
+    } catch (err) {
+      appendLog(err.message, "error");
+    }
+  };
+  $("btnHsprManualSave").onclick = async () => {
+    const degrees = Number.parseFloat($("hsprErrorInput").value);
+    if (!Number.isFinite(degrees)) {
+      return appendLog("Enter how many degrees it was short (+) or over (−).", "warn");
+    }
+    try {
+      const r = await api("/api/turntable/manual", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ degrees_short: degrees }),
+      });
+      appendLog(`Turntable scale saved: ${Number(r.halfsteps_per_plate_rev).toFixed(1)} half-steps/rev.`);
+      if (r.warning) appendLog(r.warning, "warn");
+      if ((r.stale_cameras || []).length) {
+        appendLog("Turntable scale changed. Redo the turntable step for all 3 cameras.", "warn");
+      }
+      $("hsprManualResult").textContent = "Correction saved.";
+      refreshTurntable();
+      refreshCalibration();
+    } catch (err) {
+      appendLog(err.message, "error");
+    }
+  };
+
   // Calibration Wizard
   $("btnCalibIntCap").onclick = async () => {
     const cid = $("calibCamSelect").value;
@@ -460,6 +612,9 @@ document.addEventListener("DOMContentLoaded", () => {
   refreshHealth();
   refreshNetwork();
   refreshCalibration();
+  refreshTurntable();
   refreshResults();
   setInterval(refreshHealth, 5000);
+  setInterval(refreshCalibration, 5000);
+  setInterval(refreshTurntable, 5000);
 });

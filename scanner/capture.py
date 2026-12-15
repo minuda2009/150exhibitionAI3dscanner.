@@ -311,7 +311,7 @@ def run_capture(
         # Prepare starting state: zero angle, lights off, lasers off.
         client.set_laser(0, False)
         client.set_lights(False)
-        client.zero_plate()
+        client.configure_turntable(float(cfg["hardware"]["halfsteps_per_plate_rev"]))
         emitter.emit("lights", on=False)
         emitter.emit("laser", active_laser=0)
         emitter.emit("angle", angle_deg=0.0)

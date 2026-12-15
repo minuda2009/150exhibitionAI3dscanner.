@@ -71,6 +71,25 @@ def ensure_runtime_dirs(cfg: Dict[str, Any]) -> Tuple[Path, Path]:
     return calib_dir, scans_dir
 
 
+def manual_hspr_correction(hspr_current: float, degrees_short: float) -> float:
+    """Correct hspr from one commanded revolution that stopped short (or overshot)."""
+    short = float(degrees_short)
+    if not -359.0 < short < 359.0:
+        raise ValueError("degrees_short must be between -359 and 359.")
+    return float(hspr_current) * 360.0 / (360.0 - short)
+
+
+def save_config(cfg: Dict[str, Any], config_path: Optional[Path] = None) -> Path:
+    """Write config.json atomically so a crash cannot leave a half-written file."""
+    path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+        f.write("\n")
+    tmp.replace(path)
+    return path
+
+
 def get_camera_cfg(cfg: Dict[str, Any], cam_id: int) -> Dict[str, Any]:
     """Return camera settings dictionary for cam_id (1, 2, or 3)."""
     for cam in cfg["hardware"]["cameras"]:
@@ -163,6 +182,8 @@ MOVE_TIMEOUT_BASE_S = 3.0
 # The controller rounds to half-steps; this is how close counts as "arrived".
 MOVE_DONE_TOL_DEG = 0.15
 MAX_MOVE_DEG = 90.0
+# Half-step rounding can make an exact 90 deg segment look slightly longer.
+MAX_MOVE_TOL_DEG = 0.05
 
 # esp_reset_reason() values from the ESP32 core.
 RESET_REASON_NAMES = {
@@ -199,6 +220,7 @@ class ControllerStatus:
     lights_on: bool
     halfsteps: Optional[int] = None
     target_deg: Optional[float] = None
+    hspr: Optional[float] = None
     boot: Optional[str] = None
     reset_reason: Optional[int] = None
     uptime_ms: Optional[int] = None
@@ -237,14 +259,30 @@ class HardwareClient:
                 return resp.text.strip()
             except Exception as exc:
                 last_err = exc
-                status = getattr(getattr(exc, "response", None), "status_code", None)
+                response = getattr(exc, "response", None)
+                status = getattr(response, "status_code", None)
+                body = ""
+                if response is not None:
+                    try:
+                        body = response.text.strip()
+                    except Exception:
+                        body = ""
                 if status == 403:
                     raise RuntimeError(
                         "Controller refused the command (403): hardware.api_secret in config.json "
                         "does not match API_KEY in controller.ino. Make them identical and re-flash."
                     ) from exc
-                if status == 400:
-                    raise RuntimeError(f"Controller rejected the request (400): {url}") from exc
+                if status == 404:
+                    raise RuntimeError(
+                        f"Controller does not support this command (404): {url}. "
+                        "Re-flash the current controller.ino."
+                    ) from exc
+                if status in (400, 409):
+                    detail = body or url
+                    raise RuntimeError(
+                        f"Controller rejected the request ({status}): {detail}. "
+                        "If the motor coils are energised, release the motor and retry."
+                    ) from exc
                 if attempt < self.retries:
                     time.sleep(self.retry_delay_s)
         raise RuntimeError(
@@ -262,7 +300,7 @@ class HardwareClient:
     def get_status(self, timeout_s: Optional[float] = None) -> ControllerStatus:
         text = self._get_text(self._controller_url("/status"), timeout_s=timeout_s)
         # Expected format:
-        # "angle=12.00 lasers=0,1,0 lights=0 halfsteps=1234 target=12.0000 boot=1a2b3c4d reset=1 uptime_ms=9999"
+        # "angle=12.00 lasers=0,1,0 lights=0 halfsteps=1234 target=12.0000 hspr=57567.4124 boot=1a2b3c4d reset=1 uptime_ms=9999"
         parts = dict(item.split("=", 1) for item in text.split() if "=" in item)
         angle_deg = float(parts.get("angle", "0.0"))
         laser_bits = [x == "1" for x in parts.get("lasers", "0,0,0").split(",")]
@@ -271,6 +309,7 @@ class HardwareClient:
         lights_on = parts.get("lights", "0") == "1"
         halfsteps = self._opt_int(parts.get("halfsteps"))
         target_deg = self._opt_float(parts.get("target"))
+        hspr = self._opt_float(parts.get("hspr"))
         boot = parts.get("boot") or None
         reset_reason = self._opt_int(parts.get("reset"))
         uptime_ms = self._opt_int(parts.get("uptime_ms"))
@@ -280,6 +319,7 @@ class HardwareClient:
             lights_on=lights_on,
             halfsteps=halfsteps,
             target_deg=target_deg,
+            hspr=hspr,
             boot=boot,
             reset_reason=reset_reason,
             uptime_ms=uptime_ms,
@@ -302,7 +342,9 @@ class HardwareClient:
     def _angle_from_status(self, status: ControllerStatus) -> float:
         """Exact plate angle from half-steps; never the 2-decimal display angle."""
         if status.halfsteps is not None:
-            hspr = float(self.cfg["hardware"].get("halfsteps_per_plate_rev", 0.0) or 0.0)
+            hspr = status.hspr
+            if hspr is None or hspr <= 0.0:
+                hspr = float(self.cfg["hardware"].get("halfsteps_per_plate_rev", 0.0) or 0.0)
             if hspr > 0.0:
                 return status.halfsteps * 360.0 / hspr
         return status.angle_deg
@@ -357,7 +399,7 @@ class HardwareClient:
     def _goto(self, target_deg: float, status_before: ControllerStatus) -> float:
         current_deg = self._angle_from_status(status_before)
         distance = target_deg - current_deg
-        if distance > MAX_MOVE_DEG:
+        if distance > MAX_MOVE_DEG + MAX_MOVE_TOL_DEG:
             raise ValueError(
                 f"Refusing a single move of {distance:.1f} deg (max {MAX_MOVE_DEG:.0f} deg)."
             )
@@ -528,6 +570,21 @@ class HardwareClient:
         status = self.get_status()
         self._boot_id = status.boot
         return self._angle_from_status(status)
+
+    def set_hspr(self, hspr: float) -> None:
+        """Send the measured half-steps-per-plate-revolution to the controller."""
+        value = float(hspr)
+        if not 1000.0 <= value <= 200000.0:
+            raise ValueError(f"hspr must be between 1000 and 200000, got {value}.")
+        text = self._get_text(self._controller_url(f"/config?hspr={value:.4f}"))
+        if not text.startswith("ok config"):
+            raise RuntimeError(f"Controller did not accept the turntable scale: {text}")
+
+    def configure_turntable(self, hspr: float) -> None:
+        """Release, set the scale and re-zero: /config is refused while coils are live."""
+        self.release_motor()
+        self.set_hspr(hspr)
+        self.zero_plate()
 
     def release_motor(self) -> None:
         self._get_text(self._controller_url("/release"))
