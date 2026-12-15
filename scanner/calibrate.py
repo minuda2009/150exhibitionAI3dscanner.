@@ -630,6 +630,7 @@ def capture_turntable_sweep(
 
     pairs: List[Tuple[Path, float]] = []
     angle_deg = 0.0
+    target_deg = 0.0
     try:
         for idx in range(steps):
             jpg = client.capture_jpeg(cam_id)
@@ -643,7 +644,14 @@ def capture_turntable_sweep(
                 message=f"Turntable calibration photo {idx + 1}/{steps} ({angle_deg:.1f} deg)",
             )
             if idx < steps - 1:
-                angle_deg = client.step_deg(step_deg)
+                target_deg += step_deg
+                angle_deg = client.goto_deg(target_deg)
+                if abs(angle_deg - target_deg) > 0.3:
+                    emitter.log(
+                        f"Turntable target {target_deg:.2f} deg but measured {angle_deg:.2f} deg. "
+                        "Check the O-ring drive.",
+                        level="warn",
+                    )
     finally:
         client.set_lights(False)
         client.release_motor()

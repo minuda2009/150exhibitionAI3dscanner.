@@ -16,7 +16,8 @@
  * Example commands (once connected to Scanner3D Wi-Fi):
  *   curl http://192.168.4.1/ping
  *   curl "http://192.168.4.1/status?key=triscan-local-key"
- *   curl "http://192.168.4.1/step?deg=2&key=triscan-local-key"
+ *   curl "http://192.168.4.1/goto?deg=90&key=triscan-local-key"
+ *   curl "http://192.168.4.1/step?deg=2&seq=1&key=triscan-local-key"
  *   curl "http://192.168.4.1/laser?id=1&on=1&key=triscan-local-key"
  *   curl "http://192.168.4.1/lights?on=1&key=triscan-local-key"
  *   curl "http://192.168.4.1/zero?key=triscan-local-key"
@@ -27,6 +28,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <math.h>
+#include <esp_system.h>
 
 // ============================================================================
 // Configuration constants (hardware fixed per project spec)
@@ -50,7 +52,12 @@ const int STEPPER_PINS[4] = {25, 26, 27, 14};
 // 28BYJ-48 = 4096 half-steps per motor shaft revolution.
 // Friction drive: ~21 mm rubber O-ring wheel pressing 250 mm plate rim.
 // Editable if the wheel diameter is measured slightly differently.
+// A future /config?hspr= override must be refused while the coils are energised
+// or a move is running, and it must reset the zero (see P0 #2).
 const double HALFSTEPS_PER_PLATE_REV = 4096.0 * 250.0 / 21.0;
+
+// A single /goto move is limited so a bad command cannot spin the plate wildly.
+const double MAX_GOTO_DEG = 90.0;
 
 // Delay between half-steps (microseconds) and post-move vibration settle time.
 const unsigned int STEP_DELAY_US = 1500;
@@ -86,6 +93,12 @@ WebServer server(80);
 double targetAngleDeg = 0.0;
 long currentHalfSteps = 0;
 int seqIndex = 0;
+
+// Random id set at boot: the laptop uses it to detect a controller restart.
+uint32_t bootId = 0;
+// Last /step sequence number, so a retried request is not executed twice.
+long lastStepSeq = 0;
+bool hasLastStepSeq = false;
 
 bool laserState[3] = {false, false, false};
 bool lightsOn = false;
@@ -165,16 +178,20 @@ void handlePing() {
 
 void handleStatus() {
   if (!isAuthorized()) return;
-  char buf[128];
+  char buf[192];
   snprintf(
     buf,
     sizeof(buf),
-    "angle=%.2f lasers=%d,%d,%d lights=%d",
+    "angle=%.2f lasers=%d,%d,%d lights=%d halfsteps=%ld target=%.4f boot=%08lx uptime_ms=%lu",
     getCurrentAngleDeg(),
     laserState[0] ? 1 : 0,
     laserState[1] ? 1 : 0,
     laserState[2] ? 1 : 0,
-    lightsOn ? 1 : 0
+    lightsOn ? 1 : 0,
+    currentHalfSteps,
+    targetAngleDeg,
+    (unsigned long)bootId,
+    (unsigned long)millis()
   );
   server.send(200, "text/plain", buf);
 }
@@ -193,6 +210,20 @@ void handleStep() {
     return;
   }
 
+  // Optional sequence number: a retried request with the same seq is ignored.
+  bool hasSeq = server.hasArg("seq");
+  if (hasSeq) {
+    long seq = server.arg("seq").toInt();
+    if (hasLastStepSeq && seq == lastStepSeq) {
+      char buf[48];
+      snprintf(buf, sizeof(buf), "done %.2f", getCurrentAngleDeg());
+      server.send(200, "text/plain", buf);
+      return;
+    }
+    lastStepSeq = seq;
+    hasLastStepSeq = true;
+  }
+
   targetAngleDeg += stepDeg;
   long targetHalfSteps = lround(targetAngleDeg * HALFSTEPS_PER_PLATE_REV / 360.0);
   long deltaSteps = targetHalfSteps - currentHalfSteps;
@@ -202,6 +233,46 @@ void handleStep() {
   }
 
   // Wait for acrylic plate vibration to settle before cameras shoot.
+  delay(SETTLE_MS);
+  lastCommandMs = millis();
+
+  char buf[48];
+  snprintf(buf, sizeof(buf), "done %.2f", getCurrentAngleDeg());
+  server.send(200, "text/plain", buf);
+}
+
+void handleGoto() {
+  if (!isAuthorized()) return;
+  if (!server.hasArg("deg")) {
+    server.send(400, "text/plain", "error missing deg parameter");
+    return;
+  }
+
+  double targetDeg = server.arg("deg").toDouble();
+  if (targetDeg < 0.0 || targetDeg > 36000.0) {
+    server.send(400, "text/plain", "error deg must satisfy 0 <= deg <= 36000");
+    return;
+  }
+
+  double currentDeg = getCurrentAngleDeg();
+  // Absolute target, so repeating the same request after a lost reply does not move again.
+  if (targetDeg - currentDeg > MAX_GOTO_DEG) {
+    server.send(400, "text/plain", "error single move above 90 deg");
+    return;
+  }
+
+  long targetHalfSteps = lround(targetDeg * HALFSTEPS_PER_PLATE_REV / 360.0);
+  long deltaSteps = targetHalfSteps - currentHalfSteps;
+  if (deltaSteps < -1) {
+    server.send(400, "text/plain", "error target is behind current angle");
+    return;
+  }
+
+  targetAngleDeg = targetDeg;
+  if (deltaSteps > 0) {
+    stepForwardHalfSteps(deltaSteps);
+  }
+
   delay(SETTLE_MS);
   lastCommandMs = millis();
 
@@ -261,6 +332,7 @@ void handleZero() {
   if (!isAuthorized()) return;
   targetAngleDeg = 0.0;
   currentHalfSteps = 0;
+  hasLastStepSeq = false;
   server.send(200, "text/plain", "ok zero 0.00");
 }
 
@@ -287,6 +359,8 @@ void setup() {
   Serial.begin(115200);
   delay(200);
 
+  bootId = esp_random();
+
   for (int i = 0; i < 4; i++) {
     pinMode(STEPPER_PINS[i], OUTPUT);
     digitalWrite(STEPPER_PINS[i], LOW);
@@ -312,6 +386,7 @@ void setup() {
 
   server.on("/ping", HTTP_GET, handlePing);
   server.on("/status", HTTP_GET, handleStatus);
+  server.on("/goto", HTTP_GET, handleGoto);
   server.on("/step", HTTP_GET, handleStep);
   server.on("/laser", HTTP_GET, handleLaser);
   server.on("/lights", HTTP_GET, handleLights);

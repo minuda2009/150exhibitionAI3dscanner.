@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import socket
 import time
 import urllib.parse
@@ -156,11 +157,35 @@ class EventEmitter:
 # =============================================================================
 # Hardware HTTP client
 # =============================================================================
+# Turntable moves are timed from the distance: about 0.2 s per degree plus 3 s.
+MOVE_TIMEOUT_PER_DEG_S = 0.2
+MOVE_TIMEOUT_BASE_S = 3.0
+# The controller rounds to half-steps; this is how close counts as "arrived".
+MOVE_DONE_TOL_DEG = 0.15
+MAX_MOVE_DEG = 90.0
+
+
+class ControllerRestartedError(RuntimeError):
+    """The ESP32 controller rebooted in the middle of a scan or calibration."""
+
+
+class _MoveReplyLost(Exception):
+    """A move request was sent but its reply never arrived."""
+
+
+class _LegacyFirmware(Exception):
+    """The controller has no /goto endpoint (old firmware)."""
+
+
 @dataclass
 class ControllerStatus:
     angle_deg: float
     lasers: Tuple[bool, bool, bool]
     lights_on: bool
+    halfsteps: Optional[int] = None
+    target_deg: Optional[float] = None
+    boot: Optional[str] = None
+    uptime_ms: Optional[int] = None
 
 
 class HardwareClient:
@@ -176,6 +201,8 @@ class HardwareClient:
         self.retries = int(hw["capture_retries"])
         self.retry_delay_s = float(hw["retry_delay_s"])
         self.session = requests.Session()
+        self._boot_id: Optional[str] = None
+        self._legacy_warned = False
 
     def _controller_url(self, path_and_query: str) -> str:
         url = f"{self.controller_base}{path_and_query}"
@@ -216,31 +243,252 @@ class HardwareClient:
         except Exception:
             return False
 
-    def get_status(self) -> ControllerStatus:
-        text = self._get_text(self._controller_url("/status"))
-        # Expected format: "angle=12.00 lasers=0,1,0 lights=0"
+    def get_status(self, timeout_s: Optional[float] = None) -> ControllerStatus:
+        text = self._get_text(self._controller_url("/status"), timeout_s=timeout_s)
+        # Expected format:
+        # "angle=12.00 lasers=0,1,0 lights=0 halfsteps=1234 target=12.0000 boot=1a2b3c4d uptime_ms=9999"
         parts = dict(item.split("=", 1) for item in text.split() if "=" in item)
         angle_deg = float(parts.get("angle", "0.0"))
         laser_bits = [x == "1" for x in parts.get("lasers", "0,0,0").split(",")]
         while len(laser_bits) < 3:
             laser_bits.append(False)
         lights_on = parts.get("lights", "0") == "1"
+        halfsteps = self._opt_int(parts.get("halfsteps"))
+        target_deg = self._opt_float(parts.get("target"))
+        boot = parts.get("boot") or None
+        uptime_ms = self._opt_int(parts.get("uptime_ms"))
         return ControllerStatus(
             angle_deg=angle_deg,
             lasers=(laser_bits[0], laser_bits[1], laser_bits[2]),
             lights_on=lights_on,
+            halfsteps=halfsteps,
+            target_deg=target_deg,
+            boot=boot,
+            uptime_ms=uptime_ms,
         )
 
-    def step_deg(self, delta_deg: float) -> float:
-        text = self._get_text(
-            self._controller_url(f"/step?deg={delta_deg:.4f}"),
-            timeout_s=self.step_timeout_s,
+    @staticmethod
+    def _opt_int(value: Optional[str]) -> Optional[int]:
+        try:
+            return int(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _opt_float(value: Optional[str]) -> Optional[float]:
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def _angle_from_status(self, status: ControllerStatus) -> float:
+        """Exact plate angle from half-steps; never the 2-decimal display angle."""
+        if status.halfsteps is not None:
+            hspr = float(self.cfg["hardware"].get("halfsteps_per_plate_rev", 0.0) or 0.0)
+            if hspr > 0.0:
+                return status.halfsteps * 360.0 / hspr
+        return status.angle_deg
+
+    def _target_from_status(self, status: ControllerStatus) -> float:
+        """The controller's own target keeps small manual steps from drifting."""
+        if status.target_deg is not None:
+            return status.target_deg
+        return self._angle_from_status(status)
+
+    def _check_boot(self, status: ControllerStatus) -> None:
+        """Abort as soon as the controller reports a different boot id."""
+        if not status.boot:
+            return
+        if self._boot_id is None:
+            self._boot_id = status.boot
+            return
+        if status.boot == self._boot_id:
+            return
+        self._boot_id = None
+        try:
+            self.all_off()
+        except Exception:
+            pass
+        raise ControllerRestartedError(
+            "Controller restarted (power dip?). Scan stopped. "
+            "Check the 5 V supply, then restart the scan."
         )
-        # Expected reply: "done <angle>"
+
+    def goto_deg(self, target_deg: float) -> float:
+        """Move to an absolute plate angle in degrees (forward only, max 90 per move)."""
+        target = float(target_deg)
+        if target < 0.0:
+            raise ValueError("Turntable target angle must be >= 0 deg.")
+        status = self.get_status()
+        self._check_boot(status)
+        return self._goto(target, status)
+
+    def step_deg(self, delta_deg: float) -> float:
+        """Relative move built on the controller's own target, so it cannot drift."""
+        status = self.get_status()
+        self._check_boot(status)
+        target = self._target_from_status(status) + float(delta_deg)
+        return self._goto(target, status)
+
+    def _goto(self, target_deg: float, status_before: ControllerStatus) -> float:
+        current_deg = self._angle_from_status(status_before)
+        distance = target_deg - current_deg
+        if distance > MAX_MOVE_DEG:
+            raise ValueError(
+                f"Refusing a single move of {distance:.1f} deg (max {MAX_MOVE_DEG:.0f} deg)."
+            )
+        if distance <= MOVE_DONE_TOL_DEG:
+            return current_deg
+
+        timeout_s = MOVE_TIMEOUT_BASE_S + MOVE_TIMEOUT_PER_DEG_S * distance
+        try:
+            return self._send_goto(target_deg, timeout_s)
+        except _LegacyFirmware:
+            self._warn_legacy_firmware()
+            return self._legacy_move(distance, timeout_s)
+        except _MoveReplyLost as exc:
+            return self._reconcile_lost_move(target_deg, timeout_s, exc)
+
+    def _send_goto(self, target_deg: float, timeout_s: float) -> float:
+        url = self._controller_url(f"/goto?deg={target_deg:.4f}")
+        try:
+            resp = self.session.get(url, timeout=timeout_s)
+        except Exception as exc:
+            raise _MoveReplyLost(str(exc)) from exc
+
+        if resp.status_code == 404:
+            raise _LegacyFirmware()
+        if resp.status_code == 403:
+            raise RuntimeError(
+                "Controller refused the move (403): hardware.api_secret in config.json "
+                "does not match API_KEY in controller.ino. Make them identical and re-flash."
+            )
+        if resp.status_code == 400:
+            raise RuntimeError(f"Controller rejected the move (400): {resp.text.strip()}")
+        try:
+            resp.raise_for_status()
+        except Exception as exc:
+            raise _MoveReplyLost(str(exc)) from exc
+
+        try:
+            self._parse_done(resp.text.strip())
+        except Exception as exc:
+            raise _MoveReplyLost(str(exc)) from exc
+
+        # Confirm where the plate actually stopped, and catch a restart before the next frame.
+        try:
+            status = self.get_status(timeout_s=2.0)
+            self._check_boot(status)
+            return self._angle_from_status(status)
+        except ControllerRestartedError:
+            raise
+        except Exception:
+            return target_deg
+
+    def _reconcile_lost_move(self, target_deg: float, timeout_s: float, cause: Exception) -> float:
+        """
+        The move may have happened even though the reply was lost. Read the plate
+        angle and only repeat the absolute target if it is genuinely still short.
+        """
+        deadline = time.monotonic() + timeout_s + MOVE_TIMEOUT_BASE_S
+        resent = False
+        last_angle: Optional[float] = None
+
+        while time.monotonic() < deadline:
+            try:
+                status = self.get_status(timeout_s=2.0)
+            except Exception:
+                time.sleep(0.2)
+                continue
+            self._check_boot(status)
+            last_angle = self._angle_from_status(status)
+            if last_angle >= target_deg - MOVE_DONE_TOL_DEG:
+                return last_angle
+
+            if not resent:
+                resent = True
+                try:
+                    return self._send_goto(target_deg, timeout_s)
+                except _MoveReplyLost:
+                    deadline = time.monotonic() + timeout_s + MOVE_TIMEOUT_BASE_S
+                except _LegacyFirmware:
+                    self._warn_legacy_firmware()
+                    return self._legacy_move(target_deg - last_angle, timeout_s)
+            time.sleep(0.2)
+
+        measured = "unknown" if last_angle is None else f"{last_angle:.2f} deg"
+        raise RuntimeError(
+            f"Turntable did not reach {target_deg:.2f} deg after a lost reply "
+            f"(last measured {measured}, cause: {cause}). "
+            "Check the 5 V supply and the O-ring drive, then restart the scan."
+        )
+
+    def _legacy_move(self, delta_deg: float, timeout_s: float) -> float:
+        """One safe /step attempt for controllers that have not been reflashed yet."""
+        status = self.get_status()
+        self._check_boot(status)
+        before_deg = self._angle_from_status(status)
+        url = self._controller_url(f"/step?deg={delta_deg:.4f}")
+
+        try:
+            resp = self.session.get(url, timeout=timeout_s)
+        except Exception as exc:
+            return self._legacy_after_lost_reply(before_deg, delta_deg, url, timeout_s, exc)
+
+        if resp.status_code == 403:
+            raise RuntimeError(
+                "Controller refused the move (403): hardware.api_secret in config.json "
+                "does not match API_KEY in controller.ino."
+            )
+        if resp.status_code == 400:
+            raise RuntimeError(f"Controller rejected the move (400): {resp.text.strip()}")
+        if resp.status_code != 200:
+            raise RuntimeError(f"Controller replied {resp.status_code}: {resp.text.strip()}")
+        return self._parse_done(resp.text.strip())
+
+    def _legacy_after_lost_reply(
+        self, before_deg: float, delta_deg: float, url: str, timeout_s: float, cause: Exception
+    ) -> float:
+        try:
+            status = self.get_status()
+        except Exception as exc:
+            raise RuntimeError(
+                f"Lost contact with the controller during a move ({cause})."
+            ) from exc
+        self._check_boot(status)
+        after_deg = self._angle_from_status(status)
+
+        if after_deg >= before_deg + delta_deg - MOVE_DONE_TOL_DEG:
+            return after_deg
+        if after_deg > before_deg + MOVE_DONE_TOL_DEG:
+            raise RuntimeError(
+                f"Turntable stopped part-way ({before_deg:.2f} -> {after_deg:.2f} deg). "
+                "Check the O-ring drive and restart the scan."
+            )
+        # Clearly never moved: one retry is safe.
+        try:
+            resp = self.session.get(url, timeout=timeout_s)
+            if resp.status_code != 200:
+                raise RuntimeError(f"Controller replied {resp.status_code}: {resp.text.strip()}")
+            return self._parse_done(resp.text.strip())
+        except Exception as exc:
+            raise RuntimeError(f"Controller did not move ({exc}).") from exc
+
+    @staticmethod
+    def _parse_done(text: str) -> float:
         tokens = text.split()
         if len(tokens) >= 2 and tokens[0] == "done":
             return float(tokens[1])
-        raise RuntimeError(f"Unexpected /step reply from controller: '{text}'")
+        raise RuntimeError(f"Unexpected move reply from controller: '{text}'")
+
+    def _warn_legacy_firmware(self) -> None:
+        if self._legacy_warned:
+            return
+        self._legacy_warned = True
+        logging.getLogger(__name__).warning(
+            "Controller firmware has no /goto endpoint; using the slower /step fallback. "
+            "Reflash firmware/controller/controller.ino to make moves idempotent."
+        )
 
     def set_laser(self, laser_id: int, on: bool) -> None:
         on_int = 1 if on else 0
@@ -250,8 +498,12 @@ class HardwareClient:
         on_int = 1 if on else 0
         self._get_text(self._controller_url(f"/lights?on={on_int}"))
 
-    def zero_plate(self) -> None:
+    def zero_plate(self) -> float:
         self._get_text(self._controller_url("/zero"))
+        # Remember the boot id here: a restart later in the scan is then detectable.
+        status = self.get_status()
+        self._boot_id = status.boot
+        return self._angle_from_status(status)
 
     def release_motor(self) -> None:
         self._get_text(self._controller_url("/release"))

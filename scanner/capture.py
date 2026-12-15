@@ -140,6 +140,17 @@ def _save_scan_json(scan_dir: Path, meta: Dict[str, Any]) -> None:
         json.dump(meta, f, indent=2)
 
 
+def _move_to(client: HardwareClient, target_deg: float, emitter: EventEmitter) -> float:
+    """Move to an absolute angle and warn if the plate stopped noticeably short."""
+    actual_deg = client.goto_deg(target_deg)
+    if abs(actual_deg - target_deg) > 0.3:
+        emitter.log(
+            f"Turntable target {target_deg:.2f} deg but measured {actual_deg:.2f} deg "
+            f"({actual_deg - target_deg:+.2f} deg). Check the O-ring drive if this keeps growing.",
+            level="warn",
+        )
+    return actual_deg
+
 
 # ---------------------------------------------------------------------------
 # Live preview: triangulate each laser frame as soon as it is saved, so the
@@ -275,6 +286,7 @@ def run_capture(
     t_start = time.monotonic()
     completed_units = 0
     current_angle_deg = 0.0
+    target_angle_deg = 0.0
 
     try:
         health = client.check_health()
@@ -398,8 +410,9 @@ def run_capture(
                 meta["stopped_early"] = True
                 break
 
-            # Advance turntable forward to next angle (reaching 360 deg at end of round).
-            current_angle_deg = client.step_deg(step_deg)
+            # Advance turntable to the next absolute angle (reaching 360 deg at end of round).
+            target_angle_deg += step_deg
+            current_angle_deg = _move_to(client, target_angle_deg, emitter)
             emitter.emit("angle", angle_deg=current_angle_deg)
 
             if step_idx % 10 == 0:
@@ -472,7 +485,8 @@ def run_capture(
                     meta["stopped_early"] = True
                     break
 
-                current_angle_deg = client.step_deg(photo_deg)
+                target_angle_deg += photo_deg
+                current_angle_deg = _move_to(client, target_angle_deg, emitter)
                 emitter.emit("angle", angle_deg=current_angle_deg)
 
         meta["completed"] = not meta["stopped_early"]

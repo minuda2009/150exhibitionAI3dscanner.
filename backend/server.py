@@ -787,14 +787,19 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
                 "progress": 0.0,
                 "status_text": "Starting scan…",
             })
-            run_capture(
-                cfg=cfg,
-                scan_name=clean_name,
-                quick=req.quick,
-                capture_dark=req.capture_dark,
-                emitter=emitter,
-                control=control,
-            )
+            try:
+                run_capture(
+                    cfg=cfg,
+                    scan_name=clean_name,
+                    quick=req.quick,
+                    capture_dark=req.capture_dark,
+                    emitter=emitter,
+                    control=control,
+                )
+            except Exception:
+                # Never leave the Operator screen stuck on "scanning" after an abort.
+                hub.emit("state", {"mode": "idle", "status_text": "Scan stopped"})
+                raise
             hub.emit("state", {"mode": "idle", "status_text": f"Captured {clean_name}"})
 
         hub.start_background_job(f"scan:{clean_name}", job)
