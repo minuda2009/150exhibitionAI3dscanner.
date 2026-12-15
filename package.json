@@ -1,0 +1,13 @@
+{
+  "name": "triscan-3d-scanner",
+  "version": "1.0.0",
+  "description": "Dual-display kiosk app for the TriScan 3-camera laser + AI 3D scanner",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {
+    "electron": "^31.0.0",
+    "three": "^0.168.0"
+  }
+}
