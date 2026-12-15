@@ -164,6 +164,21 @@ MOVE_TIMEOUT_BASE_S = 3.0
 MOVE_DONE_TOL_DEG = 0.15
 MAX_MOVE_DEG = 90.0
 
+# esp_reset_reason() values from the ESP32 core.
+RESET_REASON_NAMES = {
+    0: "unknown",
+    1: "power-on",
+    2: "external pin",
+    3: "software",
+    4: "panic",
+    5: "interrupt watchdog",
+    6: "task watchdog",
+    7: "other watchdog",
+    8: "deep sleep",
+    9: "brownout",
+    10: "SDIO",
+}
+
 
 class ControllerRestartedError(RuntimeError):
     """The ESP32 controller rebooted in the middle of a scan or calibration."""
@@ -185,6 +200,7 @@ class ControllerStatus:
     halfsteps: Optional[int] = None
     target_deg: Optional[float] = None
     boot: Optional[str] = None
+    reset_reason: Optional[int] = None
     uptime_ms: Optional[int] = None
 
 
@@ -246,7 +262,7 @@ class HardwareClient:
     def get_status(self, timeout_s: Optional[float] = None) -> ControllerStatus:
         text = self._get_text(self._controller_url("/status"), timeout_s=timeout_s)
         # Expected format:
-        # "angle=12.00 lasers=0,1,0 lights=0 halfsteps=1234 target=12.0000 boot=1a2b3c4d uptime_ms=9999"
+        # "angle=12.00 lasers=0,1,0 lights=0 halfsteps=1234 target=12.0000 boot=1a2b3c4d reset=1 uptime_ms=9999"
         parts = dict(item.split("=", 1) for item in text.split() if "=" in item)
         angle_deg = float(parts.get("angle", "0.0"))
         laser_bits = [x == "1" for x in parts.get("lasers", "0,0,0").split(",")]
@@ -256,6 +272,7 @@ class HardwareClient:
         halfsteps = self._opt_int(parts.get("halfsteps"))
         target_deg = self._opt_float(parts.get("target"))
         boot = parts.get("boot") or None
+        reset_reason = self._opt_int(parts.get("reset"))
         uptime_ms = self._opt_int(parts.get("uptime_ms"))
         return ControllerStatus(
             angle_deg=angle_deg,
@@ -264,6 +281,7 @@ class HardwareClient:
             halfsteps=halfsteps,
             target_deg=target_deg,
             boot=boot,
+            reset_reason=reset_reason,
             uptime_ms=uptime_ms,
         )
 
@@ -309,8 +327,14 @@ class HardwareClient:
             self.all_off()
         except Exception:
             pass
+        if status.reset_reason is None:
+            reason_text = "unknown"
+        else:
+            reason_name = RESET_REASON_NAMES.get(status.reset_reason, "unknown")
+            reason_text = f"{reason_name} ({status.reset_reason})"
         raise ControllerRestartedError(
             "Controller restarted (power dip?). Scan stopped. "
+            f"Reset reason: {reason_text}. "
             "Check the 5 V supply, then restart the scan."
         )
 

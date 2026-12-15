@@ -50,6 +50,7 @@ class FakeController:
         self.halfsteps = 0
         self.target = 0.0
         self.boot = "1a2b3c4d"
+        self.reset_reason = 1
         self.lasers = [False, False, False]
         self.lights = False
         self.moves = 0
@@ -67,7 +68,7 @@ class FakeController:
         return (
             f"angle={self.angle():.2f} lasers={int(self.lasers[0])},{int(self.lasers[1])},"
             f"{int(self.lasers[2])} lights={int(self.lights)} halfsteps={self.halfsteps} "
-            f"target={self.target:.4f} boot={self.boot} uptime_ms=1234"
+            f"target={self.target:.4f} boot={self.boot} reset={self.reset_reason} uptime_ms=1234"
         )
 
     def get(self, url: str, timeout=None) -> FakeResponse:
@@ -150,6 +151,7 @@ def test_status_parses_new_fields(client_and_fake) -> None:
     assert status.halfsteps == 0
     assert status.target_deg == pytest.approx(0.0)
     assert status.boot == fake.boot
+    assert status.reset_reason == 1
     assert status.uptime_ms == 1234
 
 
@@ -238,11 +240,13 @@ def test_controller_restart_mid_scan_aborts_and_turns_lasers_off(client_and_fake
     fake.lights = True
 
     fake.boot = "deadbeef"
+    fake.reset_reason = 9  # brownout
     with pytest.raises(ControllerRestartedError) as excinfo:
         client.step_deg(2.0)
 
     message = str(excinfo.value)
     assert "Controller restarted" in message
+    assert "brownout (9)" in message
     assert "Check the 5 V supply" in message
     assert fake.moves == 0
     assert fake.lasers == [False, False, False]

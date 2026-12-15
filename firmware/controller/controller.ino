@@ -96,6 +96,8 @@ int seqIndex = 0;
 
 // Random id set at boot: the laptop uses it to detect a controller restart.
 uint32_t bootId = 0;
+// Why this boot happened (power dip, watchdog, panic...) for the restart message.
+esp_reset_reason_t resetReason = ESP_RST_UNKNOWN;
 // Last /step sequence number, so a retried request is not executed twice.
 long lastStepSeq = 0;
 bool hasLastStepSeq = false;
@@ -182,7 +184,7 @@ void handleStatus() {
   snprintf(
     buf,
     sizeof(buf),
-    "angle=%.2f lasers=%d,%d,%d lights=%d halfsteps=%ld target=%.4f boot=%08lx uptime_ms=%lu",
+    "angle=%.2f lasers=%d,%d,%d lights=%d halfsteps=%ld target=%.4f boot=%08lx reset=%d uptime_ms=%lu",
     getCurrentAngleDeg(),
     laserState[0] ? 1 : 0,
     laserState[1] ? 1 : 0,
@@ -191,6 +193,7 @@ void handleStatus() {
     currentHalfSteps,
     targetAngleDeg,
     (unsigned long)bootId,
+    (int)resetReason,
     (unsigned long)millis()
   );
   server.send(200, "text/plain", buf);
@@ -357,9 +360,8 @@ void handleNotFound() {
 // ============================================================================
 void setup() {
   Serial.begin(115200);
+  resetReason = esp_reset_reason();
   delay(200);
-
-  bootId = esp_random();
 
   for (int i = 0; i < 4; i++) {
     pinMode(STEPPER_PINS[i], OUTPUT);
@@ -378,6 +380,9 @@ void setup() {
   WiFi.setSleep(false);
   WiFi.softAPConfig(AP_IP, AP_GATEWAY, AP_SUBNET);
   bool apOk = WiFi.softAP(AP_SSID, AP_PASS, AP_CHANNEL, 0, AP_MAX_CLIENTS);
+
+  // esp_random() is only truly random once the radio is running, so seed after softAP().
+  bootId = esp_random();
 
   Serial.println();
   Serial.println(apOk ? "[Controller] SoftAP started" : "[Controller] SoftAP failed");
