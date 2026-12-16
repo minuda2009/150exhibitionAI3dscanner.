@@ -4,6 +4,7 @@ import {
   ENTRY_PREFIX,
   LEADERBOARD_POLL_MS,
   STATUS_POLL_MS,
+  claimWindowEnded,
   clearEntry,
   clearLast,
   drawAtMs,
@@ -18,6 +19,7 @@ import {
   shouldPoll,
   statusView,
   submitView,
+  wonResultActive,
   writeEntry,
   writeLast,
 } from "../public/quizFlow.js";
@@ -92,17 +94,36 @@ describe("entry storage", () => {
     expect(listEntries(storage, NOW).some((item) => item.hour === "2026-01-01T08")).toBe(false);
   });
 
-  test("keeps a won code for a later visit and clears it on request", () => {
+  test("keeps a won code until the claim window ends and clears it on request", () => {
+    const storage = new MemoryStorage();
+    const last = {
+      state: "won",
+      claimCode: "ABCD-1234",
+      claimWindowEndsAt: "2026-01-01T10:10:00.000Z",
+      savedAt: NOW,
+    };
+    writeLast(storage, last);
+
+    expect(readLast(storage, NOW)?.claimCode).toBe("ABCD-1234");
+    expect(wonResultActive(last, NOW)).toBe(true);
+    expect(claimWindowEnded(last, Date.parse("2026-01-01T10:10:00.000Z"))).toBe(true);
+    expect(readLast(storage, Date.parse("2026-01-01T10:10:00.000Z"))).toBeNull();
+
+    writeLast(storage, last);
+    clearLast(storage);
+    expect(readLast(storage, NOW)).toBeNull();
+  });
+
+  test("drops a won code once it is redeemed", () => {
     const storage = new MemoryStorage();
     writeLast(storage, {
       state: "won",
       claimCode: "ABCD-1234",
       claimWindowEndsAt: "2026-01-01T10:10:00.000Z",
+      redeemed: true,
       savedAt: NOW,
     });
 
-    expect(readLast(storage, NOW)?.claimCode).toBe("ABCD-1234");
-    clearLast(storage);
     expect(readLast(storage, NOW)).toBeNull();
   });
 

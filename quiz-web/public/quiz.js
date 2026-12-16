@@ -151,9 +151,16 @@ async function boot() {
 
     const last = flow.readLast(STORAGE, nowMs());
     if (last) {
-      renderLastWinner(last);
-      loadLeaderboard();
-      return;
+      const refreshed = await refreshLastWinner(last);
+      if (refreshed.closed) {
+        loadLeaderboard();
+        return;
+      }
+      if (refreshed.last) {
+        renderLastWinner(refreshed.last);
+        loadLeaderboard();
+        return;
+      }
     }
 
     await loadRound();
@@ -369,6 +376,13 @@ function finishWon(entry, status, view) {
   stopStatusPolling();
   stopClaimTimer();
   flow.clearEntry(STORAGE, entry.hour);
+  if (view.redeemed || flow.claimWindowEnded(status, nowMs())) {
+    flow.clearLast(STORAGE);
+    currentEntry = null;
+    renderClaimClosed(view);
+    loadLeaderboard();
+    return;
+  }
   const source = lastResult || entry;
   const last = {
     state: "won",
@@ -381,6 +395,8 @@ function finishWon(entry, status, view) {
     total: source.total ?? null,
     nickname: source.nickname || "",
     feedback: source.feedback || [],
+    entryToken: entry.token,
+    drawAt: entry.drawAt,
     savedAt: nowMs(),
   };
   flow.writeLast(STORAGE, last);
@@ -487,13 +503,63 @@ function stopClaimTimer() {
 
 function startClaimTimer(status) {
   stopClaimTimer();
+  let closed = false;
   const update = () => {
     const view = flow.statusView(status, nowMs());
     $("claimWindow").textContent = view.claimWindow || "";
-    if (view.redeemed || view.claimWindow.includes("ended")) stopClaimTimer();
+    if (view.redeemed || flow.claimWindowEnded(status, nowMs())) {
+      closed = true;
+      flow.clearLast(STORAGE);
+      renderClaimClosed(view);
+      stopClaimTimer();
+    }
   };
   update();
-  claimTimer = setInterval(update, 15_000);
+  if (!closed) claimTimer = setInterval(update, 15_000);
+}
+
+function renderClaimClosed(view) {
+  show("resultSection");
+  resetResultVisuals();
+  setDrawPanel({
+    title: view.redeemed ? "This prize code has been claimed" : "The claim window has ended",
+    text: view.redeemed
+      ? "The operator has recorded this prize."
+      : "Ask the operator if you need help with your prize.",
+    meta: "",
+    statusNote: "",
+  });
+  $("tryNote").classList.add("hidden");
+}
+
+async function refreshLastWinner(last) {
+  if (!last.entryToken) return { last };
+  try {
+    const status = await api.drawStatus(last.entryToken);
+    const view = flow.statusView(status, nowMs());
+    if (view.kind === "won") {
+      if (view.redeemed || flow.claimWindowEnded(status, nowMs())) {
+        flow.clearLast(STORAGE);
+        renderClaimClosed(view);
+        return { closed: true };
+      }
+      return {
+        last: {
+          ...last,
+          claimCode: view.claimCode || last.claimCode,
+          claimWindowEndsAt: view.claimWindowEndsAt || last.claimWindowEndsAt,
+          redeemed: view.redeemed,
+        },
+      };
+    }
+    if (view.kind === "lost" || view.kind === "no_draw") {
+      flow.clearLast(STORAGE);
+      return { last: null };
+    }
+  } catch (_) {
+    // Offline: keep the saved code until the claim window ends.
+  }
+  return { last };
 }
 
 function renderLastWinner(last) {
@@ -552,6 +618,8 @@ function startLeaderboardPolling() {
 }
 
 function startNewPlayer() {
+  const last = flow.readLast(STORAGE, nowMs());
+  if (last && !window.confirm("You have an unclaimed prize code — clear it?")) return;
   stopStatusPolling();
   stopClaimTimer();
   if (currentEntry) flow.clearEntry(STORAGE, currentEntry.hour);

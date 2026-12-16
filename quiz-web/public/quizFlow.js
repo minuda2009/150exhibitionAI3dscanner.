@@ -111,11 +111,21 @@ export function writeLast(storage, last) {
   return safeSet(storage, LAST_KEY, JSON.stringify(last));
 }
 
+export function claimWindowEnded(status, nowMs = Date.now()) {
+  const ends = Date.parse(status?.claim_window_ends_at || status?.claimWindowEndsAt || "");
+  return Number.isFinite(ends) && nowMs >= ends;
+}
+
+export function wonResultActive(last, nowMs = Date.now()) {
+  if (!last || last.state !== "won" || last.redeemed) return false;
+  if (claimWindowEnded(last, nowMs)) return false;
+  const savedAt = Number(last.savedAt) || 0;
+  return Boolean(savedAt) && nowMs - savedAt <= ENTRY_MAX_AGE_MS;
+}
+
 export function readLast(storage, nowMs = Date.now()) {
   const last = readJson(storage, LAST_KEY);
-  if (!last || last.state !== "won") return null;
-  const savedAt = Number(last.savedAt) || 0;
-  if (!savedAt || nowMs - savedAt > ENTRY_MAX_AGE_MS) {
+  if (!wonResultActive(last, nowMs)) {
     safeRemove(storage, LAST_KEY);
     return null;
   }
