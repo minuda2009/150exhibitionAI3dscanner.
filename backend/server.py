@@ -815,12 +815,16 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
         has_scanner_ip = any(a["ip"] == scanner_ip for a in adapters)
         qr_ip = scanner_ip if has_scanner_ip else (adapters[0]["ip"] if adapters else "127.0.0.1")
 
+        local_quiz_url = f"http://{qr_ip}:{port}/quiz"
+        cloud_quiz_url = str(cfg.get("quiz", {}).get("public_url") or "").strip()
         return {
             "hardware_reachable": hw["controller"] and any(hw["cameras"].values()),
             "hardware_detail": hw,
             "internet": inet,
             "adapters": adapters,
-            "quiz_url": f"http://{qr_ip}:{port}/quiz",
+            "quiz_url": cloud_quiz_url or local_quiz_url,
+            "quiz_local_url": local_quiz_url,
+            "quiz_cloud_url": cloud_quiz_url,
             "visitor_urls": [f"http://{a['ip']}:{port}/visitor" for a in adapters],
         }
 

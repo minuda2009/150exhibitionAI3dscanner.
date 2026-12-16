@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "sync:questions": "python3 ../scripts/sync_quiz_questions.py --write",
     "check:questions": "python3 ../scripts/sync_quiz_questions.py --check",
-    "smoke:upstash": "tsx scripts/upstash-smoke.mjs"
+    "smoke:upstash": "node --env-file-if-exists=.env.local --import tsx scripts/upstash-smoke.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+    <meta name="quiz-api-base" content="/api/quiz/v2" />
+    <title>3D Scanner quiz</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="container">
+      <!-- ========== 1. Start ========== -->
+      <section id="introSection" class="screen">
+        <header class="hero">
+          <div class="brand"><span class="brand-mark" aria-hidden="true"></span>3D Scanner</div>
+          <h1>Beat the clock.<br />Unlock a print slot.</h1>
+          <p class="subtitle">
+            The printer can only make a few prints a day. Get every question right, or the top score
+            this hour, to earn a place in the hourly draw.
+          </p>
+        </header>
+
+        <ul class="rules">
+          <li class="r-blue"><strong id="ruleCount">8</strong><span>questions</span></li>
+          <li class="r-pink"><strong id="ruleSecs">20s</strong><span>each</span></li>
+          <li class="r-green"><strong>4</strong><span>choices</span></li>
+        </ul>
+
+        <div class="field">
+          <label for="nicknameInput">Your nickname</label>
+          <input id="nicknameInput" type="text" maxlength="20" placeholder="Shown on the big screen" autocomplete="off" />
+          <p class="hint">Just a nickname. Nothing else is collected.</p>
+        </div>
+        <div id="bootNote" class="boot-note">Connecting to the quiz…</div>
+        <div id="formError" class="error-msg hidden"></div>
+        <button id="startBtn" class="btn primary" type="button" disabled>Start the quiz</button>
+        <p class="small-print">Prints are paid for, winners included. Winning gets you a print slot.</p>
+      </section>
+
+      <!-- ========== 2. Playing ========== -->
+      <section id="playSection" class="screen hidden">
+        <div class="play-top">
+          <span class="q-count" id="qCount">Question 1 of 8</span>
+          <span class="clock" id="clock"><span id="clockNum">20</span>s</span>
+        </div>
+        <div class="timebar"><div id="timeFill"></div></div>
+        <div class="q-progress" id="qProgress" aria-hidden="true"></div>
+        <div id="questionBox" class="question-box" aria-live="polite"></div>
+        <div class="times-up hidden" id="timesUp">Time's up!</div>
+      </section>
+
+      <!-- ========== 3. Result and draw status ========== -->
+      <section id="resultSection" class="screen hidden">
+        <div id="winnerBanner" class="winner-banner hidden">
+          <div class="winner-title" id="winnerTitle">You've unlocked a print slot</div>
+          <p id="winnerSubtext">Show this code to the operator.</p>
+          <div id="claimCode" class="claim-code hidden"></div>
+          <p id="claimWindow" class="winner-note"></p>
+        </div>
+
+        <div id="drawPanel" class="draw-panel hidden">
+          <div class="draw-kicker">Hourly draw</div>
+          <h2 id="drawTitle">Checking the draw…</h2>
+          <p id="drawText">Keep this page open.</p>
+          <div id="drawMeta" class="draw-meta"></div>
+          <p id="statusNote" class="status-note"></p>
+        </div>
+
+        <div class="score-box">
+          <div class="score-label">Your score</div>
+          <div class="score-value" id="scoreValue">0 / 8</div>
+          <div class="score-nick" id="scoreNickname"></div>
+        </div>
+        <p class="try-note hidden" id="tryNote">So close. Have another go, or watch the big screen to learn more.</p>
+
+        <h2>Your answers</h2>
+        <div id="feedbackList" class="feedback-list"></div>
+
+        <button id="retryBtn" class="btn ghost wide" type="button">Next player</button>
+      </section>
+
+      <!-- ========== Leaderboard (always) ========== -->
+      <section class="board" id="boardSection">
+        <h2>Top scores this hour</h2>
+        <p id="boardHour" class="board-hour"></p>
+        <div id="leaderboardList" class="leaderboard-list">
+          <div class="loading">Loading scores…</div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="quiz.js"></script>
+  </body>
+</html>

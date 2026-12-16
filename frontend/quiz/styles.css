@@ -212,3 +212,7 @@ h1 { font-size: 38px; font-weight: 800; letter-spacing: -0.045em; line-height: 1
 .fb-item.ok, .fb-item.bad, .fb-item.late { border-left: none; }
 
 @media (prefers-reduced-motion: reduce) { .clock.hurry { animation: none; } }
+
+/* ---------- old /quiz redirect notice ---------- */
+.notice-card { padding-top: 18px; }
+.notice-card .btn { text-align: center; text-decoration: none; }

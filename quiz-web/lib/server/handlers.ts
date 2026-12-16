@@ -179,6 +179,7 @@ export async function handleRound(
 
   const drawAt = drawAtForNow(now);
   return ok({
+    hour: colomboHourKey(now),
     token,
     questions: questions.map(publicQuestion),
     seconds_per_question: deps.config.secondsPerQuestion,
@@ -281,6 +282,7 @@ export async function handleSubmit(
   const drawAtLabel = formatColomboTime(drawAt);
   const leaderboard = await deps.store.getLeaderboard(hour, 10);
   const draw: Record<string, unknown> = {
+    hour,
     draw_at: drawAt.toISOString(),
     draw_at_label: drawAtLabel,
   };

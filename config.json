@@ -148,7 +148,8 @@
   },
   "quiz": {
     "draw_mode": "operator",
-    "claim_window_minutes": 10
+    "claim_window_minutes": 10,
+    "public_url": ""
   },
   "kiosk": {
     "exit_pin": "1234",

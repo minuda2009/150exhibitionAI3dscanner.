@@ -143,6 +143,7 @@ describe("rounds and health", () => {
       expect(question).not.toHaveProperty("answer_index");
       expect(question).not.toHaveProperty("explanation");
     }
+    expect(result.body.hour).toBe(HOUR);
     expect(result.body.draw_at_label).toBe("10:00");
   });
 });
@@ -153,6 +154,7 @@ describe("entries and draw states", () => {
     expectStatus(submitted, 200);
     const drawState = submitted.body.draw as Record<string, unknown>;
     expect(drawState.state).toBe("pending");
+    expect(drawState.hour).toBe(HOUR);
     expect(String(drawState.message)).toContain("10:00");
     const token = entryToken(submitted);
 

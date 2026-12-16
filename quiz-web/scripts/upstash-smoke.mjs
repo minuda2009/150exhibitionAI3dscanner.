@@ -20,7 +20,7 @@ const url = process.env.UPSTASH_REDIS_REST_URL;
 const token = process.env.UPSTASH_REDIS_REST_TOKEN;
 if (!url || !token) {
   console.error(
-    "Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN to a free Upstash Redis database.",
+    "Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN in quiz-web/.env.local (or the environment) to a free Upstash Redis database.",
   );
   process.exit(2);
 }

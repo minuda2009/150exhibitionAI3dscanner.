@@ -93,3 +93,58 @@ def test_demo_mode_ignores_stale_turntable(tmp_path: Path, monkeypatch) -> None:
         demo = client.post("/api/scan/start", json={"name": "demo", "demo": True})
         assert demo.status_code == 200
         assert demo.json()["demo"] is True
+
+
+def test_network_prefers_configured_cloud_quiz(tmp_path: Path, monkeypatch) -> None:
+    cfg = _temp_cfg(tmp_path)
+    cfg["quiz"]["public_url"] = "https://quiz.example.com"
+
+    class FakeHardware:
+        def __init__(self, cfg):
+            pass
+
+        def check_health(self):
+            return {"controller": True, "cameras": {"1": True, "2": True, "3": True}}
+
+    monkeypatch.setattr(server, "HardwareClient", FakeHardware)
+    monkeypatch.setattr(server, "check_internet_reachable", lambda cfg: {"reachable": True})
+    monkeypatch.setattr(
+        server,
+        "get_local_ipv4_addresses",
+        lambda: [{"ip": "192.168.4.2", "name": "Wi-Fi"}],
+    )
+
+    app = server.create_app(cfg)
+    with TestClient(app) as client:
+        data = client.get("/api/network").json()
+
+    assert data["quiz_url"] == "https://quiz.example.com"
+    assert data["quiz_cloud_url"] == "https://quiz.example.com"
+    assert data["quiz_local_url"] == "http://192.168.4.2:8000/quiz"
+
+
+def test_network_falls_back_to_local_quiz(tmp_path: Path, monkeypatch) -> None:
+    cfg = _temp_cfg(tmp_path)
+    cfg["quiz"]["public_url"] = ""
+
+    class FakeHardware:
+        def __init__(self, cfg):
+            pass
+
+        def check_health(self):
+            return {"controller": True, "cameras": {"1": True, "2": True, "3": True}}
+
+    monkeypatch.setattr(server, "HardwareClient", FakeHardware)
+    monkeypatch.setattr(server, "check_internet_reachable", lambda cfg: {"reachable": False})
+    monkeypatch.setattr(
+        server,
+        "get_local_ipv4_addresses",
+        lambda: [{"ip": "192.168.4.2", "name": "Wi-Fi"}],
+    )
+
+    app = server.create_app(cfg)
+    with TestClient(app) as client:
+        data = client.get("/api/network").json()
+
+    assert data["quiz_url"] == data["quiz_local_url"]
+    assert data["quiz_cloud_url"] == ""
