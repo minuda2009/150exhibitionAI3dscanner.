@@ -1336,7 +1336,10 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/quiz/submit")
     def quiz_submit(req: QuizSubmitRequest) -> Dict[str, Any]:
-        result = hub.quiz.submit(req.nickname, req.answers, req.question_ids)
+        try:
+            result = hub.quiz.submit(req.nickname, req.answers, req.question_ids)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         hub.emit("quiz_leaderboard", {"leaderboard": result["leaderboard"]})
         return result
 

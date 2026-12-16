@@ -1,0 +1,122 @@
+[
+  {
+    "input": "Minuda",
+    "ok": true,
+    "nickname": "Minuda"
+  },
+  {
+    "input": "  Minuda   Perera  ",
+    "ok": true,
+    "nickname": "Minuda Perera"
+  },
+  {
+    "input": "නිමල්",
+    "ok": true,
+    "nickname": "නිමල්"
+  },
+  {
+    "input": "தமிழ்",
+    "ok": true,
+    "nickname": "தமிழ்"
+  },
+  {
+    "input": "Class 2026",
+    "ok": true,
+    "nickname": "Class 2026"
+  },
+  {
+    "input": "assassin",
+    "ok": true,
+    "nickname": "assassin"
+  },
+  {
+    "input": "",
+    "ok": false,
+    "reason": "empty"
+  },
+  {
+    "input": "a",
+    "ok": false,
+    "reason": "too_short"
+  },
+  {
+    "input": "abcdefghijklmnopqrstu",
+    "ok": false,
+    "reason": "too_long"
+  },
+  {
+    "input": "😀😀",
+    "ok": false,
+    "reason": "chars"
+  },
+  {
+    "input": "f.u.c.k",
+    "ok": false,
+    "reason": "chars"
+  },
+  {
+    "input": "f u c k",
+    "ok": false,
+    "reason": "blocked"
+  },
+  {
+    "input": "f_u_c_k",
+    "ok": false,
+    "reason": "blocked"
+  },
+  {
+    "input": "fuuuck",
+    "ok": false,
+    "reason": "blocked"
+  },
+  {
+    "input": "fuckyou",
+    "ok": false,
+    "reason": "blocked"
+  },
+  {
+    "input": "Admin123",
+    "ok": false,
+    "reason": "reserved"
+  },
+  {
+    "input": "scannerfan",
+    "ok": false,
+    "reason": "reserved"
+  },
+  {
+    "input": "http://x.com",
+    "ok": false,
+    "reason": "link"
+  },
+  {
+    "input": "a@b.com",
+    "ok": false,
+    "reason": "link"
+  },
+  {
+    "input": "123456789",
+    "ok": false,
+    "reason": "phone"
+  },
+  {
+    "input": "aaaaa",
+    "ok": false,
+    "reason": "repeated"
+  },
+  {
+    "input": "ass",
+    "ok": false,
+    "reason": "blocked"
+  },
+  {
+    "input": "bitching",
+    "ok": false,
+    "reason": "blocked"
+  },
+  {
+    "input": "classic",
+    "ok": true,
+    "nickname": "classic"
+  }
+]

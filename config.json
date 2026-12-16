@@ -146,6 +146,10 @@
       "10.0.0.2"
     ]
   },
+  "quiz": {
+    "draw_mode": "operator",
+    "claim_window_minutes": 10
+  },
   "kiosk": {
     "exit_pin": "1234",
     "apps_to_close": [

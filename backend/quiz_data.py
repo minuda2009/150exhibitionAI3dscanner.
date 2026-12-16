@@ -6,16 +6,15 @@ What it does:
   about how the scanner works, and a nickname-only leaderboard saved to
   scans/quiz_leaderboard.json.
 
-  Each round serves a random set of questions from the pool (8 by default,
-  set by kiosk.quiz_question_count). The phone sends back the question ids it
-  was given, so scoring always matches what the visitor actually saw.
-  A timed-out question is sent as -1 and counts as wrong.
+  Each round serves 8 questions: 3 easy, 3 medium and 2 hard. The phone
+  sends back the question ids it was given, so scoring always matches what
+  the visitor actually saw. A timed-out question is sent as -1 and counts as
+  wrong.
 
-  Winning (full marks, or the top score this hour) earns the right to ORDER a
-  3D print of your scan. Prints are still paid for; the quiz decides who gets a
-  place in the print queue, because the printer can only make a few per day.
-  The JSON field is still called "free_print_winner" so older screens keep
-  working; it now means "may order a print".
+  The exhibition draw runs in quiz-web on Vercel. Get 8/8 to enter the hourly
+  draw for a 3D print slot. Prints are paid. This local module still keeps the
+  old leaderboard and "free_print_winner" field for compatibility with older
+  screens; it means "may order a print", and prints are always paid.
 
 How to run:
   Imported by backend/server.py. Print the pool with:
@@ -27,9 +26,13 @@ from __future__ import annotations
 import json
 import random
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from backend.quiz_nickname import clean_nickname
+from backend.quiz_questions import QUESTION_COUNT, QUESTION_MIX, pick_round
+from backend.quiz_time import colombo_hour_key
 
 QUIZ_QUESTIONS: List[Dict[str, Any]] = [
     {
@@ -43,6 +46,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 0,
         "explanation": "A solid plate would hide the base. Clear acrylic lets the bottom camera see it directly.",
+        "difficulty": "easy",
     },
     {
         "id": 2,
@@ -55,6 +59,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 1,
         "explanation": "This is triangulation: each pixel gives a ray from the camera, and where it hits the calibrated laser plane is the 3D point.",
+        "difficulty": "medium",
     },
     {
         "id": 3,
@@ -67,6 +72,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 1,
         "explanation": "In the dark, the laser line is the brightest thing in the photo, so it can be found accurately.",
+        "difficulty": "easy",
     },
     {
         "id": 4,
@@ -79,6 +85,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 2,
         "explanation": "Photos alone don't tell you scale. The laser measurements set the true size.",
+        "difficulty": "medium",
     },
     {
         "id": 5,
@@ -91,6 +98,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 1,
         "explanation": "If two lines were visible at once, a camera couldn't tell which laser plane a point belongs to.",
+        "difficulty": "medium",
     },
     {
         "id": 6,
@@ -103,6 +111,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 1,
         "explanation": "The maths only gives real millimetres if the lens distortion and laser plane position are known precisely.",
+        "difficulty": "easy",
     },
     {
         "id": 7,
@@ -115,6 +124,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 0,
         "explanation": "Sharp corners at a known spacing let the software work out the camera's exact geometry.",
+        "difficulty": "easy",
     },
     {
         "id": 8,
@@ -122,6 +132,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         "options": ["90", "120", "180", "360"],
         "answer_index": 2,
         "explanation": "360° ÷ 2° = 180 steps for one full rotation.",
+        "difficulty": "easy",
     },
     {
         "id": 9,
@@ -134,6 +145,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 1,
         "explanation": "Real points can't be below the plate, so anything under its top surface is cropped out.",
+        "difficulty": "medium",
     },
     {
         "id": 10,
@@ -146,6 +158,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 1,
         "explanation": "Each dot is one measured spot on the surface. Together they show the object's shape.",
+        "difficulty": "easy",
     },
     {
         "id": 11,
@@ -158,6 +171,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 0,
         "explanation": "A mesh connects the points into a closed surface of triangles, which a 3D printer can slice.",
+        "difficulty": "medium",
     },
     {
         "id": 12,
@@ -170,6 +184,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 1,
         "explanation": "One side camera misses the top and the base. Cameras above, level and below cover them.",
+        "difficulty": "easy",
     },
     {
         "id": 13,
@@ -177,6 +192,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         "options": ["0.5%", "1%", "2%", "5%"],
         "answer_index": 2,
         "explanation": "1 mm out of 50 mm is 1 ÷ 50 = 0.02, which is 2%.",
+        "difficulty": "medium",
     },
     {
         "id": 14,
@@ -189,6 +205,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 0,
         "explanation": "The box keeps the Class 3R lasers away from eyes and blocks stray light that would confuse the cameras.",
+        "difficulty": "easy",
     },
     {
         "id": 15,
@@ -201,6 +218,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 1,
         "explanation": "Open-weight models can be downloaded and used for free, which is why this project can use them.",
+        "difficulty": "medium",
     },
     {
         "id": 16,
@@ -213,6 +231,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 1,
         "explanation": "A quality check rejects poor AI fits, so the screen shows the trustworthy laser model instead.",
+        "difficulty": "hard",
     },
     {
         "id": 17,
@@ -225,6 +244,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 2,
         "explanation": "A point needs the laser and the camera to see the same spot. Deep inside a mug, that's hard, so AI helps fill it in.",
+        "difficulty": "hard",
     },
     {
         "id": 18,
@@ -237,6 +257,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 1,
         "explanation": "A few well-chosen photos are enough for the AI and keep the job inside the free tier.",
+        "difficulty": "hard",
     },
     {
         "id": 19,
@@ -249,6 +270,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         ],
         "answer_index": 0,
         "explanation": "A stepper moves in precise steps, so the software always knows the plate's angle.",
+        "difficulty": "easy",
     },
     {
         "id": 20,
@@ -256,6 +278,7 @@ QUIZ_QUESTIONS: List[Dict[str, Any]] = [
         "options": ["Blue", "Green", "Red", "Invisible infrared"],
         "answer_index": 2,
         "explanation": "650 nm is red light, which is why the laser lines in the photos are red.",
+        "difficulty": "easy",
     },
 ]
 
@@ -273,7 +296,9 @@ class QuizStore:
         seconds_per_question: int = 20,
     ):
         self.storage_path = storage_path
-        self.question_count = max(1, min(int(question_count), len(QUIZ_QUESTIONS)))
+        # The exhibition format is fixed at 3 easy + 3 medium + 2 hard.
+        # question_count is kept in the signature for older callers.
+        self.question_count = QUESTION_COUNT
         # Full marks by default; a lower win_score can be set in config if wanted.
         self.win_score = int(win_score) if win_score else self.question_count
         self.seconds_per_question = int(seconds_per_question)
@@ -298,7 +323,7 @@ class QuizStore:
 
     def public_questions(self) -> Dict[str, Any]:
         """A random round, without answer keys."""
-        picked = random.sample(QUIZ_QUESTIONS, self.question_count)
+        picked = pick_round(QUIZ_QUESTIONS, QUESTION_MIX, random)
         return {
             "questions": [{"id": q["id"], "question": q["question"], "options": q["options"]} for q in picked],
             "seconds_per_question": self.seconds_per_question,
@@ -306,9 +331,10 @@ class QuizStore:
         }
 
     def submit(self, nickname: str, answers: List[int], question_ids: Optional[List[int]] = None) -> Dict[str, Any]:
-        clean_name = "".join(ch for ch in nickname.strip() if ch.isalnum() or ch in " _-")[:20].strip()
-        if not clean_name:
-            clean_name = "Guest"
+        cleaned = clean_nickname(nickname)
+        if not cleaned.ok:
+            raise ValueError(f"Nickname not allowed: {cleaned.reason}")
+        clean_name = cleaned.nickname
 
         if question_ids:
             asked = [_BY_ID[int(i)] for i in question_ids if int(i) in _BY_ID][: self.question_count]
@@ -336,13 +362,13 @@ class QuizStore:
             )
 
         total = len(asked)
-        now = datetime.now()
+        now = datetime.now(timezone.utc)
         entry = {
             "nickname": clean_name,
             "score": score,
             "total": total,
             "timestamp": now.isoformat(timespec="seconds"),
-            "hour_bucket": now.strftime("%Y-%m-%d %H:00"),
+            "hour_bucket": colombo_hour_key(now),
             "full_marks": total > 0 and score >= min(self.win_score, total),
         }
 
@@ -371,7 +397,7 @@ class QuizStore:
             return self.get_leaderboard_unlocked()
 
     def get_leaderboard_unlocked(self) -> List[Dict[str, Any]]:
-        current_hour = datetime.now().strftime("%Y-%m-%d %H:00")
+        current_hour = colombo_hour_key(datetime.now(timezone.utc))
         hour_entries = [e for e in self._entries if e.get("hour_bucket") == current_hour]
         max_hour_score = max((int(e["score"]) for e in hour_entries), default=-1)
 
