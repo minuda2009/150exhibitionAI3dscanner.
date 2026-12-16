@@ -8,11 +8,17 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "sync:questions": "python3 ../scripts/sync_quiz_questions.py --write",
-    "check:questions": "python3 ../scripts/sync_quiz_questions.py --check"
+    "check:questions": "python3 ../scripts/sync_quiz_questions.py --check",
+    "smoke:upstash": "tsx scripts/upstash-smoke.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@vercel/node": "^41.0.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.9.0",
     "vitest": "^3.2.0"
+  },
+  "dependencies": {
+    "@upstash/redis": "^1.41.1"
   }
 }

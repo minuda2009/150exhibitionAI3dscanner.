@@ -82,6 +82,7 @@ export function loadQuestions(raw: unknown = rawQuestions): Question[] {
 }
 
 export const QUESTIONS = loadQuestions();
+export const QUESTION_BY_ID = new Map(QUESTIONS.map((question) => [question.id, question]));
 
 export function publicQuestion(question: Question): PublicQuestion {
   return {

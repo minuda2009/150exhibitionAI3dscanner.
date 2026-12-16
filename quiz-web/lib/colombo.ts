@@ -36,3 +36,30 @@ export function nextColomboHourBoundary(date: Date): Date {
 export function formatColomboTime(date: Date): string {
   return timeFormatter.format(date);
 }
+
+export function colomboHourStart(hourKey: string): Date {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})$/.exec(hourKey);
+  if (!match) throw new Error(`Invalid Colombo hour key: ${hourKey}`);
+  const [, year, month, day, hour] = match;
+  const utcMs = Date.UTC(
+    Number(year),
+    Number(month) - 1,
+    Number(day),
+    Number(hour),
+  );
+  return new Date(utcMs - COLOMBO_OFFSET_MS);
+}
+
+export function previousColomboHourKey(date: Date): string {
+  return colomboHourKey(new Date(date.getTime() - 3_600_000));
+}
+
+export function isColomboHourClosed(hourKey: string, now: Date): boolean {
+  return now.getTime() >= colomboHourStart(hourKey).getTime() + 3_600_000;
+}
+
+export function colomboHourLabel(hourKey: string): string {
+  const start = colomboHourStart(hourKey);
+  const end = new Date(start.getTime() + 3_600_000);
+  return `${formatColomboTime(start)}–${formatColomboTime(end)}`;
+}
