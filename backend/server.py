@@ -855,6 +855,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
                         "state": hub.state,
                         "leaderboard": hub.quiz.get_leaderboard(),
                         "quiz_draw": hub.quiz_draw,
+                        "server_time": _now_iso(),
                     }
                 )
             )

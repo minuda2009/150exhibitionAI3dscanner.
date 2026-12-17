@@ -15,10 +15,12 @@
 import * as THREE from "three";
 import { PLYLoader } from "three/addons/loaders/PLYLoader.js";
 import { STLLoader } from "three/addons/loaders/STLLoader.js";
+import { createDrawOverlay } from "./drawOverlay.js";
 
 const SCALE = 0.01; // 100 mm = 1 scene unit
 const MAX_POINTS = 160000;
 const $ = (id) => document.getElementById(id);
+const drawOverlay = createDrawOverlay();
 
 // Camera colours (sRGB 0..1). Same on every screen: top blue, side green, bottom orange.
 const CAM_RGB = {
@@ -371,6 +373,30 @@ function loadScanResultModels(scanName, summary) {
 // ============================================================================
 let currentMode = "idle";
 let plateDeg = 0;
+let pendingQuizDraw = null;
+
+function isDrawCurrent(draw) {
+  if (!draw) return false;
+  const now = drawOverlay.serverNow();
+  const ends = Date.parse(draw.claim_window_ends_at || "");
+  if (draw.status === "active" && draw.winner_nickname) {
+    return Number.isFinite(ends) ? ends > now : true;
+  }
+  const drawn = Date.parse(draw.drawn_at || "");
+  return draw.status === "none" && Number.isFinite(drawn) && now - drawn < 60000;
+}
+
+function handleQuizDraw(draw, serverTime) {
+  if (!draw) return;
+  drawOverlay.syncServerTime(serverTime);
+  if (!isDrawCurrent(draw)) return;
+  if (currentMode === "idle") {
+    pendingQuizDraw = null;
+    drawOverlay.show(draw, serverTime);
+  } else {
+    pendingQuizDraw = { draw, serverTime };
+  }
+}
 
 function setLaser(id) {
   const on = Number(id) > 0 ? 1 : 0;
@@ -391,7 +417,13 @@ function setMode(mode, resultSummary = null, scanName = null) {
   if (currentMode === "scanning" && prev !== "scanning") { resetCloud(); cloudMat.uniforms.uFade.value = 1; }
   if (currentMode === "processing" && prev === "idle") { resetCloud(); cloudMat.uniforms.uFade.value = 1; }
   if (currentMode !== "idle") setLaser(0);
+  if (currentMode !== "idle") drawOverlay.hide();
   if (currentMode === "result" && scanName) loadScanResultModels(scanName, resultSummary);
+  if (currentMode === "idle" && pendingQuizDraw) {
+    const pending = pendingQuizDraw;
+    pendingQuizDraw = null;
+    if (isDrawCurrent(pending.draw)) drawOverlay.show(pending.draw, pending.serverTime);
+  }
 }
 
 function escapeHtml(s) {
@@ -442,6 +474,7 @@ function connectWebSocket() {
       setMode(st.mode, st.active_result, st.current_scan);
       setLaser(st.active_laser || 0);
       updateLeaderboard(msg.leaderboard);
+      handleQuizDraw(msg.quiz_draw, msg.server_time);
     } else if (msg.type === "state") {
       if (msg.status_text) $("statusText").textContent = msg.status_text;
       setMode(msg.mode || currentMode, msg.active_result, msg.current_scan);
@@ -462,6 +495,8 @@ function connectWebSocket() {
       setMode("result", res, res.scan_name);
     } else if (msg.type === "quiz_leaderboard") {
       updateLeaderboard(msg.leaderboard);
+    } else if (msg.type === "quiz_draw") {
+      handleQuizDraw(msg.draw, msg.server_time);
     }
   };
 }
@@ -471,6 +506,14 @@ async function loadNetworkInfo() {
     const resp = await fetch("/api/network");
     const data = await resp.json();
     if (data.quiz_url) $("quizUrlText").textContent = data.quiz_url;
+  } catch (_) {}
+}
+
+async function loadLatestQuizDraw() {
+  try {
+    const resp = await fetch("/api/quiz/cloud/draw/latest");
+    const data = await resp.json();
+    handleQuizDraw(data.draw, data.server_time);
   } catch (_) {}
 }
 
@@ -559,4 +602,5 @@ restartAttract();
 setMode("idle");
 connectWebSocket();
 loadNetworkInfo();
+loadLatestQuizDraw();
 requestAnimationFrame(animate);

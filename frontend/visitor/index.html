@@ -98,6 +98,19 @@
       </div>
     </section>
 
+    <!-- Hourly draw announcement -->
+    <section class="draw-overlay hidden" id="drawOverlay" aria-live="assertive" aria-label="Hourly draw result">
+      <canvas id="confettiCanvas" aria-hidden="true"></canvas>
+      <div class="draw-card" id="drawCard">
+        <div class="draw-kicker"><span class="draw-spark" aria-hidden="true"></span>Hourly draw <span id="drawHour"></span></div>
+        <h2 class="draw-title" id="drawTitle">Print slot unlocked</h2>
+        <div class="draw-winner" id="drawWinner">—</div>
+        <div class="draw-score" id="drawScore">—</div>
+        <div class="draw-window" id="drawWindow">Claim before —</div>
+        <p class="draw-hint" id="drawHint">Show your phone code to the operator.</p>
+      </div>
+    </section>
+
     <script type="module" src="visitor.js"></script>
   </body>
 </html>
