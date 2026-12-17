@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 import backend.server as server
 from backend.quiz_cloud import QuizCloudClient, QuizCloudError, cloud_settings, client_from_config
+from backend.quiz_time import colombo_hour_key
 from scanner.common import load_config
 
 
@@ -145,3 +148,164 @@ def test_client_from_config_uses_settings() -> None:
     assert client.base_url == "https://quiz.example.com"
     assert client.operator_token == "op"
     assert client.sync_token == "sync"
+
+
+def _fake_app(tmp_path: Path, monkeypatch, fake_cloud) -> object:
+    cfg = load_config(_write_config(tmp_path))
+
+    class FakeHardware:
+        def __init__(self, cfg):
+            pass
+
+        def configure_turntable(self, hspr):
+            pass
+
+    monkeypatch.setattr(server, "HardwareClient", FakeHardware)
+    monkeypatch.setattr(server, "client_from_config", lambda cfg: fake_cloud)
+    return server.create_app(cfg)
+
+
+def test_draw_proxy_caches_only_public_fields(tmp_path: Path, monkeypatch) -> None:
+    class FakeCloud:
+        def draw(self, hour=None):
+            return {
+                "state": "drawn",
+                "hour": "2026-12-15T09",
+                "draw_id": "draw-secret",
+                "claim_hash": "claim-secret",
+                "claim_window_ends_at": "2026-12-15T10:10:00.000Z",
+                "winner_nickname": "Asha",
+                "winner_score": 8,
+                "drawn_at": "2026-12-15T10:00:00.000Z",
+                "status": "active",
+                "entries": [
+                    {
+                        "entry_id": "entry-secret",
+                        "device_id_hash": "device-secret",
+                        "nickname": "Asha",
+                        "score": 8,
+                        "total": 8,
+                        "submitted_at": "2026-12-15T09:58:00.000Z",
+                    }
+                ],
+            }
+
+    app = _fake_app(tmp_path, monkeypatch, FakeCloud())
+    with TestClient(app) as client:
+        response = client.post("/api/quiz/cloud/draw", json={})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["draw"]["winner_nickname"] == "Asha"
+        assert "claim_hash" not in body["draw"]
+        assert "entry_id" not in body["draw"]["entries"][0]
+
+        latest = client.get("/api/quiz/cloud/draw/latest").json()
+        assert latest["draw"]["winner_nickname"] == "Asha"
+
+        with client.websocket_connect("/ws") as ws:
+            snapshot = ws.receive_json()
+        assert snapshot["quiz_draw"]["winner_nickname"] == "Asha"
+
+    cache = json.loads((tmp_path / "data" / "quiz_cloud_cache.json").read_text())
+    text = json.dumps(cache)
+    assert "claim_hash" not in text
+    assert "claim-secret" not in text
+    assert "entry_id" not in text
+    assert "device-secret" not in text
+    assert cache["draw"]["entries"] == [
+        {
+            "nickname": "Asha",
+            "score": 8,
+            "total": 8,
+            "submitted_at": "2026-12-15T09:58:00.000Z",
+        }
+    ]
+
+
+def test_draw_proxy_caches_existing_draw_on_409(tmp_path: Path, monkeypatch) -> None:
+    class FakeCloud:
+        def draw(self, hour=None):
+            raise QuizCloudError(
+                "A draw already exists for this hour.",
+                409,
+                {"draw": {"hour": "2026-12-15T09", "winner_nickname": "Bimal", "claim_hash": "x"}},
+            )
+
+    app = _fake_app(tmp_path, monkeypatch, FakeCloud())
+    with TestClient(app) as client:
+        response = client.post("/api/quiz/cloud/draw", json={})
+        assert response.status_code == 409
+        assert response.json()["detail"] == "A draw already exists for this hour."
+        latest = client.get("/api/quiz/cloud/draw/latest").json()
+        assert latest["draw"]["winner_nickname"] == "Bimal"
+        assert "claim_hash" not in latest["draw"]
+
+
+def test_draw_proxy_rejects_open_or_invalid_hours(tmp_path: Path, monkeypatch) -> None:
+    calls: list[str | None] = []
+
+    class FakeCloud:
+        def draw(self, hour=None):
+            calls.append(hour)
+            return {"state": "drawn", "hour": hour, "winner_nickname": "Asha"}
+
+    app = _fake_app(tmp_path, monkeypatch, FakeCloud())
+    now_hour = colombo_hour_key(datetime.now(timezone.utc))
+    with TestClient(app) as client:
+        assert client.post("/api/quiz/cloud/draw", json={"hour": now_hour}).status_code == 400
+        assert client.post("/api/quiz/cloud/draw", json={"hour": "2099-01-01T00"}).status_code == 400
+        assert client.post("/api/quiz/cloud/draw", json={"hour": "nope"}).status_code == 400
+        assert calls == []
+
+        ok = client.post("/api/quiz/cloud/draw", json={"hour": "2020-01-01T00"})
+        assert ok.status_code == 200
+        assert calls == ["2020-01-01T00"]
+
+
+def test_claim_proxy_reuses_client_idempotency_key(tmp_path: Path, monkeypatch) -> None:
+    seen: list[tuple[str, str]] = []
+
+    class FakeCloud:
+        def verify_claim(self, code):
+            return {"valid": True, "nickname": "Asha", "code": code}
+
+        def redeem_claim(self, code, idempotency_key):
+            seen.append((code, idempotency_key))
+            return {"ok": True, "claim_id": "c1"}
+
+    app = _fake_app(tmp_path, monkeypatch, FakeCloud())
+    with TestClient(app) as client:
+        assert client.post("/api/quiz/cloud/claim/verify", json={"code": " ABCD-1234 "}).json()[
+            "nickname"
+        ] == "Asha"
+        assert (
+            client.post(
+                "/api/quiz/cloud/claim/redeem",
+                json={"code": "ABCD-1234", "idempotency_key": "press-01"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/api/quiz/cloud/claim/redeem",
+                json={"code": "ABCD-1234", "idempotency_key": "press-01"},
+            ).status_code
+            == 200
+        )
+        assert seen == [("ABCD-1234", "press-01"), ("ABCD-1234", "press-01")]
+        assert (
+            client.post(
+                "/api/quiz/cloud/claim/redeem",
+                json={"code": "ABCD-1234", "idempotency_key": "bad"},
+            ).status_code
+            == 400
+        )
+
+
+def test_replay_requires_cached_draw(tmp_path: Path, monkeypatch) -> None:
+    class FakeCloud:
+        pass
+
+    app = _fake_app(tmp_path, monkeypatch, FakeCloud())
+    with TestClient(app) as client:
+        assert client.post("/api/quiz/cloud/draw/replay").status_code == 404

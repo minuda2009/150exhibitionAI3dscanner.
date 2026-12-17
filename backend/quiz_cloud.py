@@ -22,6 +22,34 @@ class QuizCloudError(Exception):
         self.body = body or {}
 
 
+DRAW_FIELDS = (
+    "hour",
+    "mode",
+    "entries_count",
+    "winner_nickname",
+    "winner_score",
+    "winner_submitted_at",
+    "drawn_at",
+    "claim_window_ends_at",
+    "status",
+    "redrawn_at",
+)
+ENTRY_FIELDS = ("nickname", "score", "total", "submitted_at")
+
+
+def public_draw(draw: Any) -> Optional[Dict[str, Any]]:
+    """Return only draw fields safe for the visitor screen and local cache."""
+    if not isinstance(draw, dict):
+        return None
+    result = {key: draw.get(key) for key in DRAW_FIELDS}
+    result["entries"] = [
+        {key: entry.get(key) for key in ENTRY_FIELDS}
+        for entry in (draw.get("entries") or [])
+        if isinstance(entry, dict)
+    ]
+    return result
+
+
 def cloud_settings(cfg: Dict[str, Any]) -> Dict[str, str]:
     quiz = cfg.get("quiz") or {}
     operator_token = os.environ.get("QUIZ_OPERATOR_TOKEN") or str(

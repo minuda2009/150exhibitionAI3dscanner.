@@ -25,10 +25,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import shutil
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -42,7 +43,9 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from backend.quiz_cloud import QuizCloudError, client_from_config, public_draw
 from backend.quiz_data import QuizStore
+from backend.quiz_time import COLOMBO
 from scanner.calibrate import (
     calibrate_intrinsics,
     calibrate_laser,
@@ -57,6 +60,7 @@ from scanner.common import (
     EventEmitter,
     HardwareClient,
     check_internet_reachable,
+    data_file_path,
     ensure_runtime_dirs,
     get_camera_cfg,
     get_local_ipv4_addresses,
@@ -108,6 +112,24 @@ class QuizSubmitRequest(BaseModel):
     nickname: str
     answers: List[int]  # -1 = ran out of time
     question_ids: Optional[List[int]] = None  # the random round the phone was given
+
+
+class QuizDrawRequest(BaseModel):
+    hour: Optional[str] = None
+
+
+class QuizRedrawRequest(BaseModel):
+    hour: str
+    reason: Optional[str] = None
+
+
+class QuizClaimVerifyRequest(BaseModel):
+    code: str
+
+
+class QuizClaimRedeemRequest(BaseModel):
+    code: str
+    idempotency_key: str
 
 
 # =============================================================================
@@ -359,6 +381,7 @@ class ScannerHub:
         self.active_job: Optional[str] = None
         self.scan_control: Optional[ScanControl] = None
         self.last_turn: Optional[Dict[str, Any]] = None
+        self.quiz_draw: Optional[Dict[str, Any]] = self._load_quiz_draw()
 
         # Calibration staging buckets per camera
         self.calib_intrinsics_files: Dict[int, List[Path]] = {1: [], 2: [], 3: []}
@@ -378,6 +401,23 @@ class ScannerHub:
             "logs": [],
         }
 
+    def _quiz_draw_path(self) -> Path:
+        return data_file_path(self.cfg, "quiz_cloud_cache.json")
+
+    def _load_quiz_draw(self) -> Optional[Dict[str, Any]]:
+        try:
+            cached = json.loads(self._quiz_draw_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return public_draw(cached.get("draw") if isinstance(cached, dict) else None)
+
+    def _save_quiz_draw(self) -> None:
+        path = self._quiz_draw_path()
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        payload = {"draw": self.quiz_draw, "server_time": _now_iso()}
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+
     def emit(self, event_type: str, payload: Dict[str, Any]) -> None:
         # Update snapshot state
         if event_type == "angle":
@@ -394,6 +434,12 @@ class ScannerHub:
                 self.state["status_text"] = str(payload["message"])
         elif event_type == "state":
             self.state.update(payload)
+        elif event_type == "quiz_draw":
+            draw = public_draw(payload.get("draw"))
+            if draw is not None:
+                self.quiz_draw = draw
+                self._save_quiz_draw()
+                payload = {**payload, "draw": draw}
         elif event_type in ("log", "error"):
             entry = {
                 "time": datetime.now().strftime("%H:%M:%S"),
@@ -634,6 +680,40 @@ def public_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return safe
 
 
+_HOUR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}$")
+_IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9:_-]{8,128}$")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _require_closed_hour(hour: str) -> None:
+    if not _HOUR_RE.fullmatch(hour or ""):
+        raise HTTPException(status_code=400, detail="A valid Colombo hour is required.")
+    try:
+        start = datetime.strptime(hour, "%Y-%m-%dT%H").replace(tzinfo=COLOMBO)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="A valid Colombo hour is required.") from exc
+    if datetime.now(timezone.utc) < start + timedelta(hours=1):
+        raise HTTPException(status_code=400, detail="That hour is still open. Draw it after it closes.")
+
+
+def _cloud_error_response(exc: QuizCloudError) -> JSONResponse:
+    status = exc.status if 400 <= exc.status <= 599 else 502
+    body: Dict[str, Any] = {"detail": exc.message, "cloud_status": exc.status}
+    draw = public_draw((exc.body or {}).get("draw"))
+    if draw:
+        body["draw"] = draw
+    return JSONResponse(status_code=status, content=body)
+
+
+def _cache_existing_draw(hub: "ScannerHub", exc: QuizCloudError) -> None:
+    draw = public_draw((exc.body or {}).get("draw"))
+    if draw:
+        hub.emit("quiz_draw", {"draw": draw, "server_time": _now_iso()})
+
+
 def create_app(cfg: Dict[str, Any]) -> FastAPI:
     app = FastAPI(title="TriScan 3D Scanner API")
     hub = ScannerHub(cfg)
@@ -774,6 +854,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
                         "type": "state_snapshot",
                         "state": hub.state,
                         "leaderboard": hub.quiz.get_leaderboard(),
+                        "quiz_draw": hub.quiz_draw,
                     }
                 )
             )
@@ -1340,6 +1421,77 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     def set_visitor_idle() -> Dict[str, Any]:
         hub.emit("state", {"mode": "idle", "status_text": "Ready"})
         return {"mode": "idle"}
+
+    # -------------------------------------------------------------------------
+    # Cloud quiz proxy. Tokens stay on the laptop and never reach the browser.
+    # -------------------------------------------------------------------------
+    @app.get("/api/quiz/cloud/health")
+    def quiz_cloud_health() -> Any:
+        try:
+            return client_from_config(cfg).health()
+        except QuizCloudError as exc:
+            return _cloud_error_response(exc)
+
+    @app.get("/api/quiz/cloud/draw/latest")
+    def quiz_cloud_latest() -> Dict[str, Any]:
+        return {"draw": hub.quiz_draw, "server_time": _now_iso()}
+
+    @app.post("/api/quiz/cloud/draw")
+    def quiz_cloud_draw(req: QuizDrawRequest) -> Any:
+        if req.hour:
+            _require_closed_hour(req.hour)
+        try:
+            data = client_from_config(cfg).draw(req.hour)
+        except QuizCloudError as exc:
+            _cache_existing_draw(hub, exc)
+            return _cloud_error_response(exc)
+        draw = public_draw(data)
+        if draw:
+            hub.emit("quiz_draw", {"draw": draw, "server_time": _now_iso()})
+        return {"state": data.get("state"), "draw": draw, "server_time": _now_iso()}
+
+    @app.post("/api/quiz/cloud/draw/redraw")
+    def quiz_cloud_redraw(req: QuizRedrawRequest) -> Any:
+        _require_closed_hour(req.hour)
+        try:
+            data = client_from_config(cfg).redraw(req.hour, req.reason)
+        except QuizCloudError as exc:
+            _cache_existing_draw(hub, exc)
+            return _cloud_error_response(exc)
+        draw = public_draw(data)
+        if draw:
+            hub.emit("quiz_draw", {"draw": draw, "server_time": _now_iso()})
+        return {"state": data.get("state"), "draw": draw, "server_time": _now_iso()}
+
+    @app.post("/api/quiz/cloud/draw/replay")
+    def quiz_cloud_replay() -> Any:
+        if not hub.quiz_draw:
+            raise HTTPException(status_code=404, detail="There is no cached draw to show.")
+        hub.emit("quiz_draw", {"draw": hub.quiz_draw, "server_time": _now_iso()})
+        return {"draw": hub.quiz_draw, "server_time": _now_iso()}
+
+    @app.post("/api/quiz/cloud/claim/verify")
+    def quiz_cloud_verify(req: QuizClaimVerifyRequest) -> Any:
+        code = req.code.strip()
+        if not code:
+            raise HTTPException(status_code=400, detail="A claim code is required.")
+        try:
+            return client_from_config(cfg).verify_claim(code)
+        except QuizCloudError as exc:
+            return _cloud_error_response(exc)
+
+    @app.post("/api/quiz/cloud/claim/redeem")
+    def quiz_cloud_redeem(req: QuizClaimRedeemRequest) -> Any:
+        code = req.code.strip()
+        key = req.idempotency_key.strip()
+        if not code:
+            raise HTTPException(status_code=400, detail="A claim code is required.")
+        if not _IDEMPOTENCY_RE.fullmatch(key):
+            raise HTTPException(status_code=400, detail="A valid idempotency_key is required.")
+        try:
+            return client_from_config(cfg).redeem_claim(code, key)
+        except QuizCloudError as exc:
+            return _cloud_error_response(exc)
 
     # -------------------------------------------------------------------------
     # Quiz & local QR code PNG (generated offline via OpenCV QRCodeEncoder)
