@@ -418,6 +418,11 @@ class ScannerHub:
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(path)
 
+    def mark_claim_redeemed(self, hour: str, redeemed_at: Optional[str]) -> None:
+        if self.quiz_draw and self.quiz_draw.get("hour") == hour:
+            self.quiz_draw = {**self.quiz_draw, "claim_redeemed_at": redeemed_at or _now_iso()}
+            self._save_quiz_draw()
+
     def emit(self, event_type: str, payload: Dict[str, Any]) -> None:
         # Update snapshot state
         if event_type == "angle":
@@ -1433,6 +1438,15 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
         except QuizCloudError as exc:
             return _cloud_error_response(exc)
 
+    @app.get("/api/quiz/cloud/leaderboard")
+    def quiz_cloud_leaderboard(hour: Optional[str] = None) -> Any:
+        if hour and not _HOUR_RE.fullmatch(hour):
+            raise HTTPException(status_code=400, detail="A valid Colombo hour is required.")
+        try:
+            return client_from_config(cfg).leaderboard(hour)
+        except QuizCloudError as exc:
+            return _cloud_error_response(exc)
+
     @app.get("/api/quiz/cloud/draw/latest")
     def quiz_cloud_latest() -> Dict[str, Any]:
         return {"draw": hub.quiz_draw, "server_time": _now_iso()}
@@ -1477,7 +1491,10 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
         if not code:
             raise HTTPException(status_code=400, detail="A claim code is required.")
         try:
-            return client_from_config(cfg).verify_claim(code)
+            result = client_from_config(cfg).verify_claim(code)
+            if result.get("valid") and result.get("redeemed"):
+                hub.mark_claim_redeemed(str(result.get("hour") or ""), result.get("redeemed_at"))
+            return result
         except QuizCloudError as exc:
             return _cloud_error_response(exc)
 
@@ -1490,7 +1507,10 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
         if not _IDEMPOTENCY_RE.fullmatch(key):
             raise HTTPException(status_code=400, detail="A valid idempotency_key is required.")
         try:
-            return client_from_config(cfg).redeem_claim(code, key)
+            result = client_from_config(cfg).redeem_claim(code, key)
+            if result.get("ok"):
+                hub.mark_claim_redeemed(str(result.get("hour") or ""), result.get("redeemed_at"))
+            return result
         except QuizCloudError as exc:
             return _cloud_error_response(exc)
 

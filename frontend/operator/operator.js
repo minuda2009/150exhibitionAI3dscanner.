@@ -22,18 +22,77 @@ let hsprConfirmArmed = false;
 let hsprDismissedAt = null;
 let hsprCheckAt = null;
 let hsprConfirmRequested = false;
+let quizCloudReady = false;
+let quizCachedDraw = null;
+let quizDrawBusy = false;
+let quizClaimBusy = false;
+let quizClaimPendingKey = null;
+let quizClaimPendingCode = "";
+let quizHourAutoValue = "";
+let quizServerOffsetMs = 0;
 
 async function api(url, options = {}) {
   const resp = await fetch(url, options);
   if (!resp.ok) {
     let msg = `${resp.status} ${resp.statusText}`;
+    let data = null;
     try {
-      const data = await resp.json();
+      data = await resp.json();
       if (data.detail) msg = data.detail;
     } catch (_) {}
-    throw new Error(msg);
+    const err = new Error(msg);
+    err.status = resp.status;
+    err.data = data;
+    throw err;
   }
   return resp.json();
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function colomboHourToMs(hour) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})$/.exec(hour || "");
+  if (!match) return null;
+  return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4])) - 330 * 60000;
+}
+
+function msToColomboHour(ms) {
+  const d = new Date(ms + 330 * 60000);
+  return d.toISOString().slice(0, 13);
+}
+
+function previousColomboHour(hour) {
+  const ms = colomboHourToMs(hour);
+  return ms === null ? "" : msToColomboHour(ms - 3600000);
+}
+
+function formatHourRange(hour) {
+  const match = /^\d{4}-\d{2}-\d{2}T(\d{2})$/.exec(hour || "");
+  if (!match) return "—";
+  const start = Number(match[1]);
+  return `${String(start).padStart(2, "0")}:00–${String((start + 1) % 24).padStart(2, "0")}:00`;
+}
+
+function formatColomboTime(value) {
+  const ms = Date.parse(value || "");
+  if (!Number.isFinite(ms)) return "—";
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Colombo",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(new Date(ms));
+}
+
+function quizServerNow() {
+  return Date.now() + quizServerOffsetMs;
+}
+
+function newIdempotencyKey() {
+  if (window.crypto?.randomUUID) return window.crypto.randomUUID();
+  return `press-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function appendLog(message, level = "info", fix = "") {
@@ -44,6 +103,308 @@ function appendLog(message, level = "info", fix = "") {
   div.textContent = `[${time}] ${message}${fix ? " — Fix: " + fix : ""}`;
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
+}
+
+function setClaimResult(message, kind = "") {
+  const el = $("quizClaimResult");
+  el.textContent = message;
+  el.className = `note quiz-claim-result ${kind}`;
+}
+
+function claimWindowEnded(draw) {
+  const ends = Date.parse(draw?.claim_window_ends_at || "");
+  return Number.isFinite(ends) && ends <= quizServerNow();
+}
+
+function renderQuizDraw() {
+  const draw = quizCachedDraw;
+  const hasDraw = Boolean(draw);
+  const noWinner = hasDraw && (draw.status === "none" || !draw.winner_nickname);
+
+  $("btnQuizDraw").disabled = quizDrawBusy || !quizCloudReady;
+  $("btnQuizRedraw").disabled =
+    quizDrawBusy ||
+    !quizCloudReady ||
+    !hasDraw ||
+    draw.status !== "active" ||
+    !claimWindowEnded(draw) ||
+    Boolean(draw.claim_redeemed_at);
+  $("btnQuizReplay").disabled = quizDrawBusy || !hasDraw;
+  $("btnQuizVerify").disabled = quizClaimBusy || !quizCloudReady;
+  $("btnQuizRedeem").disabled = quizClaimBusy || !quizCloudReady;
+
+  if (!hasDraw) {
+    $("quizDrawStatus").textContent = "No draw cached.";
+    $("quizDrawWinner").textContent = "—";
+    $("quizDrawMeta").textContent = "";
+    $("quizDrawWindow").textContent = "";
+    $("quizDrawAudit").innerHTML = '<div class="quiz-audit-empty">Draw an hour to see its entries here.</div>';
+    return;
+  }
+
+  $("quizDrawStatus").textContent = noWinner ? "No winner" : draw.status === "active" ? "Active draw" : `Draw ${draw.status}`;
+  $("quizDrawWinner").textContent = noWinner ? "No winner" : draw.winner_nickname;
+  const entries = Number(draw.entries_count ?? draw.entries?.length ?? 0);
+  const mode = draw.mode === "full_marks" ? "Full marks" : draw.mode === "top_score" ? "Top score" : "No qualifier";
+  $("quizDrawMeta").textContent = [
+    formatHourRange(draw.hour),
+    `${entries} ${entries === 1 ? "entry" : "entries"}`,
+    mode,
+    `Drawn ${formatColomboTime(draw.drawn_at)}`,
+  ].join(" · ");
+
+  const ends = Date.parse(draw.claim_window_ends_at || "");
+  if (draw.claim_redeemed_at) {
+    $("quizDrawWindow").textContent = `Claim redeemed at ${formatColomboTime(draw.claim_redeemed_at)} (Asia/Colombo).`;
+  } else if (!Number.isFinite(ends)) {
+    $("quizDrawWindow").textContent = noWinner ? "No claim window." : "Claim window unavailable.";
+  } else if (claimWindowEnded(draw)) {
+    $("quizDrawWindow").textContent = `Claim window closed at ${formatColomboTime(draw.claim_window_ends_at)} (Asia/Colombo).`;
+  } else {
+    $("quizDrawWindow").textContent = `Claim window ends ${formatColomboTime(draw.claim_window_ends_at)} (Asia/Colombo).`;
+  }
+
+  const rows = draw.entries || [];
+  if (!rows.length) {
+    $("quizDrawAudit").innerHTML = '<div class="quiz-audit-empty">No entries recorded for this draw.</div>';
+  } else {
+    const shown = rows.slice(0, 12);
+    $("quizDrawAudit").innerHTML =
+      '<div class="quiz-audit-title">Entries</div>' +
+      shown
+        .map(
+          (entry) => `
+        <div class="quiz-audit-row">
+          <span>${escapeHtml(entry.nickname || "—")}</span>
+          <strong>${entry.score ?? "—"}/${entry.total ?? 8}</strong>
+        </div>`,
+        )
+        .join("") +
+      (rows.length > shown.length
+        ? `<div class="quiz-audit-empty">+${rows.length - shown.length} more</div>`
+        : "");
+  }
+}
+
+function renderQuizHint(previousHour, entriesCount) {
+  const hint = $("quizCloudHint");
+  hint.classList.remove("ready");
+  if (!previousHour) {
+    hint.textContent = "Cloud hour unavailable.";
+    return;
+  }
+  if (entriesCount === null) {
+    hint.textContent = `Could not check entries for ${formatHourRange(previousHour)}.`;
+    return;
+  }
+  const alreadyDrawn = quizCachedDraw && quizCachedDraw.hour === previousHour;
+  if (entriesCount > 0 && !alreadyDrawn) {
+    hint.textContent = `Hour ${previousHour.slice(11, 13)}:00 closed, ready to draw.`;
+    hint.classList.add("ready");
+  } else if (entriesCount > 0) {
+    hint.textContent = `Hour ${formatHourRange(previousHour)} is already drawn.`;
+  } else {
+    hint.textContent = `No entries in ${formatHourRange(previousHour)}.`;
+  }
+}
+
+async function refreshQuizCloud() {
+  const badge = $("quizCloudBadge");
+  try {
+    const health = await api("/api/quiz/cloud/health");
+    quizCloudReady = true;
+    const serverMs = Date.parse(health.server_time || "");
+    if (Number.isFinite(serverMs)) quizServerOffsetMs = serverMs - Date.now();
+    badge.textContent = "Cloud: online";
+    badge.className = "badge ok";
+
+    const current = health.colombo_hour || "";
+    const previous = previousColomboHour(current);
+    $("quizCloudHour").textContent = current
+      ? `Current ${formatHourRange(current)} · Asia/Colombo · previous ${formatHourRange(previous)}`
+      : "Cloud clock unavailable.";
+    if (!quizHourAutoValue || $("quizDrawHour").value === quizHourAutoValue) {
+      quizHourAutoValue = previous;
+      $("quizDrawHour").value = previous;
+    }
+
+    const latest = await api("/api/quiz/cloud/draw/latest");
+    quizCachedDraw = latest.draw;
+
+    let entries = null;
+    if (previous) {
+      try {
+        const leaderboard = await api(`/api/quiz/cloud/leaderboard?hour=${encodeURIComponent(previous)}`);
+        entries = (leaderboard.rows || []).length;
+      } catch (_) {}
+    }
+    $("quizDrawError").textContent = "";
+    renderQuizDraw();
+    renderQuizHint(previous, entries);
+  } catch (err) {
+    quizCloudReady = false;
+    badge.textContent = "Cloud: offline";
+    badge.className = "badge bad";
+    $("quizCloudHour").textContent = "Cloud quiz unavailable. Check quiz.public_url and tokens.";
+    $("quizCloudHint").textContent = err.message;
+    $("quizCloudHint").classList.remove("ready");
+    renderQuizDraw();
+  }
+}
+
+async function drawQuizHour() {
+  const hour = $("quizDrawHour").value.trim();
+  if (hour && !/^\d{4}-\d{2}-\d{2}T\d{2}$/.test(hour)) {
+    $("quizDrawError").textContent = "Use YYYY-MM-DDTHH for the hour.";
+    return;
+  }
+  if (!window.confirm(hour ? `Draw the ${formatHourRange(hour)} hour now?` : "Draw the last closed hour now?")) {
+    return;
+  }
+  quizDrawBusy = true;
+  $("quizDrawError").textContent = "";
+  renderQuizDraw();
+  try {
+    const body = hour ? { hour } : {};
+    const result = await api("/api/quiz/cloud/draw", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    quizCachedDraw = result.draw || quizCachedDraw;
+    appendLog(
+      result.draw?.winner_nickname
+        ? `Quiz draw for ${formatHourRange(result.draw.hour)}: ${result.draw.winner_nickname} won.`
+        : `Quiz draw for ${formatHourRange(result.draw?.hour)}: no winner.`,
+    );
+    await refreshQuizCloud();
+  } catch (err) {
+    $("quizDrawError").textContent = err.message;
+    appendLog(`Quiz draw failed: ${err.message}`, "error");
+    if (err.status === 409) refreshQuizCloud();
+  } finally {
+    quizDrawBusy = false;
+    renderQuizDraw();
+  }
+}
+
+async function redrawQuizHour() {
+  const draw = quizCachedDraw;
+  if (!draw) return;
+  if (!claimWindowEnded(draw)) {
+    $("quizDrawError").textContent = "Wait until the claim window ends before a redraw.";
+    return;
+  }
+  if (!window.confirm(`Redraw ${formatHourRange(draw.hour)}? The old claim code stops working.`)) return;
+  quizDrawBusy = true;
+  $("quizDrawError").textContent = "";
+  renderQuizDraw();
+  try {
+    const result = await api("/api/quiz/cloud/draw/redraw", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hour: draw.hour, reason: "operator redraw" }),
+    });
+    quizCachedDraw = result.draw || quizCachedDraw;
+    appendLog(
+      result.draw?.winner_nickname
+        ? `Quiz redraw for ${formatHourRange(result.draw.hour)}: ${result.draw.winner_nickname} won.`
+        : `Quiz redraw for ${formatHourRange(result.draw?.hour)}: no winner.`,
+    );
+    await refreshQuizCloud();
+  } catch (err) {
+    $("quizDrawError").textContent = err.message;
+    appendLog(`Quiz redraw failed: ${err.message}`, "error");
+  } finally {
+    quizDrawBusy = false;
+    renderQuizDraw();
+  }
+}
+
+async function replayQuizDraw() {
+  try {
+    await api("/api/quiz/cloud/draw/replay", { method: "POST" });
+    appendLog("Winner announcement shown again on the visitor screen.");
+  } catch (err) {
+    $("quizDrawError").textContent = err.message;
+    appendLog(`Could not replay the draw: ${err.message}`, "error");
+  }
+}
+
+async function verifyQuizClaim() {
+  const code = $("quizClaimCode").value.trim();
+  if (!code) {
+    setClaimResult("Enter the code shown on the winner's phone.", "bad");
+    return;
+  }
+  quizClaimBusy = true;
+  renderQuizDraw();
+  try {
+    const result = await api("/api/quiz/cloud/claim/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    if (result.valid) {
+      const redeemed = result.redeemed ? ` · already redeemed ${formatColomboTime(result.redeemed_at)}` : "";
+      setClaimResult(
+        `Valid: ${result.nickname} · ${result.score} points · ${formatHourRange(result.hour)}${redeemed}`,
+        "ok",
+      );
+      appendLog(`Claim code valid for ${result.nickname}.`);
+      if (result.redeemed) refreshQuizCloud();
+    } else {
+      const reason = result.reason === "revoked" ? "code revoked" : result.reason === "not_found" ? "code not found" : "code not valid";
+      setClaimResult(`Not valid: ${reason}.`, "bad");
+      appendLog("Claim code checked: not valid.", "warn");
+    }
+  } catch (err) {
+    setClaimResult(err.message, "bad");
+    appendLog(`Claim check failed: ${err.message}`, "error");
+  } finally {
+    quizClaimBusy = false;
+    renderQuizDraw();
+  }
+}
+
+async function redeemQuizClaim() {
+  const code = $("quizClaimCode").value.trim();
+  if (!code) {
+    setClaimResult("Enter the code shown on the winner's phone.", "bad");
+    return;
+  }
+  if (!quizClaimPendingKey || quizClaimPendingCode !== code) {
+    quizClaimPendingKey = newIdempotencyKey();
+    quizClaimPendingCode = code;
+  }
+  quizClaimBusy = true;
+  renderQuizDraw();
+  try {
+    const result = await api("/api/quiz/cloud/claim/redeem", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, idempotency_key: quizClaimPendingKey }),
+    });
+    setClaimResult(
+      `Redeemed: ${result.nickname} · ${result.score} points · ${formatHourRange(result.hour)}.`,
+      "ok",
+    );
+    appendLog(`Claim redeemed for ${result.nickname}.`);
+    quizClaimPendingKey = null;
+    quizClaimPendingCode = "";
+    $("quizClaimCode").value = "";
+    refreshQuizCloud();
+  } catch (err) {
+    setClaimResult(err.message, "bad");
+    appendLog(`Claim redeem failed: ${err.message}`, "error");
+    if (err.status && err.status < 500) {
+      quizClaimPendingKey = null;
+      quizClaimPendingCode = "";
+    }
+  } finally {
+    quizClaimBusy = false;
+    renderQuizDraw();
+  }
 }
 
 // Plate dial: hand follows the turntable; the active laser's camera beam lights up.
@@ -78,6 +439,10 @@ function connectWebSocket() {
     if (msg.type === "state_snapshot") {
       applyState(msg.state);
       (msg.state.logs || []).forEach((l) => appendLog(l.message, l.level, l.fix));
+      if (msg.quiz_draw !== undefined) {
+        quizCachedDraw = msg.quiz_draw;
+        renderQuizDraw();
+      }
     } else if (msg.type === "state") {
       applyState(msg);
     } else if (msg.type === "angle") {
@@ -94,6 +459,15 @@ function connectWebSocket() {
       appendLog(msg.message, msg.type === "error" ? "error" : msg.level || "info", msg.fix || "");
     } else if (msg.type === "result_ready") {
       refreshResults();
+    } else if (msg.type === "quiz_draw") {
+      quizCachedDraw = msg.draw || null;
+      renderQuizDraw();
+      appendLog(
+        quizCachedDraw?.winner_nickname
+          ? `Hourly draw: ${quizCachedDraw.winner_nickname} won ${formatHourRange(quizCachedDraw.hour)}.`
+          : `Hourly draw: no winner for ${formatHourRange(quizCachedDraw?.hour)}.`,
+      );
+      refreshQuizCloud();
     }
   };
 }
@@ -616,6 +990,16 @@ function wireEvents() {
     $("logBox").innerHTML = "";
   };
 
+  // Hourly quiz draw
+  $("btnQuizDraw").onclick = drawQuizHour;
+  $("btnQuizRedraw").onclick = redrawQuizHour;
+  $("btnQuizReplay").onclick = replayQuizDraw;
+  $("btnQuizVerify").onclick = verifyQuizClaim;
+  $("btnQuizRedeem").onclick = redeemQuizClaim;
+  $("quizClaimCode").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") redeemQuizClaim();
+  });
+
   // Kiosk & PIN modal
   $("btnReopenVisitor").onclick = () => {
     if (window.kioskBridge) window.kioskBridge.reopenVisitorWindow();
@@ -646,7 +1030,9 @@ document.addEventListener("DOMContentLoaded", () => {
   refreshCalibration();
   refreshTurntable();
   refreshResults();
+  refreshQuizCloud();
   setInterval(refreshHealth, 5000);
   setInterval(refreshCalibration, 5000);
   setInterval(refreshTurntable, 5000);
+  setInterval(refreshQuizCloud, 20000);
 });

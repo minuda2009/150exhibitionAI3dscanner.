@@ -31,6 +31,7 @@ DRAW_FIELDS = (
     "winner_submitted_at",
     "drawn_at",
     "claim_window_ends_at",
+    "claim_redeemed_at",
     "status",
     "redrawn_at",
 )
@@ -150,6 +151,15 @@ class QuizCloudClient:
             "/api/quiz/v2/draw/redraw",
             body=body,
             token=self.operator_token,
+        )
+
+    def leaderboard(self, hour: Optional[str] = None) -> Dict[str, Any]:
+        params = {"hour": hour} if hour else None
+        return self._request(
+            "GET",
+            "/api/quiz/v2/leaderboard",
+            params=params,
+            require_token=False,
         )
 
     def verify_claim(self, code: str) -> Dict[str, Any]:

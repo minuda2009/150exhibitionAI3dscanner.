@@ -71,6 +71,8 @@ def test_cloud_client_sends_tokens_and_payloads() -> None:
             return httpx.Response(200, json={"state": "drawn", "winner_nickname": "Asha"})
         if request.url.path.endswith("/draw/redraw"):
             return httpx.Response(200, json={"state": "drawn", "winner_nickname": "Bimal"})
+        if request.url.path.endswith("/leaderboard"):
+            return httpx.Response(200, json={"hour": "2026-12-15T09", "rows": [{"nickname": "Asha"}]})
         if request.url.path.endswith("/claim/verify"):
             return httpx.Response(200, json={"valid": True, "nickname": "Asha"})
         if request.url.path.endswith("/claim/redeem"):
@@ -108,9 +110,13 @@ def test_cloud_client_sends_tokens_and_payloads() -> None:
         "idempotency_key": "idem-1",
     }
 
+    client.leaderboard("2026-12-15T09")
+    assert seen[5].headers.get("authorization") is None
+    assert seen[5].url.params["hour"] == "2026-12-15T09"
+
     client.sync("2026-12-15T09:00:00.000Z")
-    assert seen[5].headers["authorization"] == "Bearer sync-token"
-    assert seen[5].url.params["since"] == "2026-12-15T09:00:00.000Z"
+    assert seen[6].headers["authorization"] == "Bearer sync-token"
+    assert seen[6].url.params["since"] == "2026-12-15T09:00:00.000Z"
 
 
 def test_cloud_client_maps_errors_and_missing_config() -> None:
@@ -309,3 +315,44 @@ def test_replay_requires_cached_draw(tmp_path: Path, monkeypatch) -> None:
     app = _fake_app(tmp_path, monkeypatch, FakeCloud())
     with TestClient(app) as client:
         assert client.post("/api/quiz/cloud/draw/replay").status_code == 404
+
+
+def test_redeem_marks_cached_draw_and_leaderboard_proxy(tmp_path: Path, monkeypatch) -> None:
+    class FakeCloud:
+        def draw(self, hour=None):
+            return {
+                "state": "drawn",
+                "hour": "2026-12-15T09",
+                "winner_nickname": "Asha",
+                "winner_score": 8,
+                "status": "active",
+                "claim_window_ends_at": "2026-12-15T10:10:00.000Z",
+                "entries": [{"nickname": "Asha", "score": 8, "total": 8}],
+            }
+
+        def leaderboard(self, hour=None):
+            return {"hour": hour, "rows": [{"nickname": "Asha", "score": 8}]}
+
+        def redeem_claim(self, code, idempotency_key):
+            return {
+                "ok": True,
+                "hour": "2026-12-15T09",
+                "nickname": "Asha",
+                "score": 8,
+                "redeemed_at": "2026-12-15T10:05:00.000Z",
+            }
+
+    app = _fake_app(tmp_path, monkeypatch, FakeCloud())
+    with TestClient(app) as client:
+        assert client.post("/api/quiz/cloud/draw", json={}).status_code == 200
+        board = client.get("/api/quiz/cloud/leaderboard?hour=2026-12-15T09").json()
+        assert board["rows"][0]["nickname"] == "Asha"
+        assert (
+            client.post(
+                "/api/quiz/cloud/claim/redeem",
+                json={"code": "ABCD-1234", "idempotency_key": "press-01"},
+            ).status_code
+            == 200
+        )
+        latest = client.get("/api/quiz/cloud/draw/latest").json()
+        assert latest["draw"]["claim_redeemed_at"] == "2026-12-15T10:05:00.000Z"

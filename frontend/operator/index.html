@@ -314,6 +314,48 @@
                   <div>Internet: checking…</div>
                 </div>
               </div>
+              <div class="card quiz-cloud-card">
+                <div class="card-head">
+                  <h2>Hourly quiz draw</h2>
+                  <span class="badge" id="quizCloudBadge">Cloud: checking</span>
+                </div>
+                <p class="note quiz-cloud-hour" id="quizCloudHour">Checking the cloud clock…</p>
+                <p class="quiz-cloud-hint" id="quizCloudHint"></p>
+                <div class="quiz-cloud-grid">
+                  <div class="quiz-draw-panel">
+                    <div class="quiz-draw-state" id="quizDrawStatus">No draw cached.</div>
+                    <div class="quiz-draw-winner" id="quizDrawWinner">—</div>
+                    <div class="quiz-draw-meta" id="quizDrawMeta"></div>
+                    <div class="quiz-draw-window" id="quizDrawWindow"></div>
+                    <div class="quiz-draw-actions">
+                      <div class="field quiz-hour-field">
+                        <label for="quizDrawHour">Catch-up hour (Asia/Colombo, closed only)</label>
+                        <input type="text" id="quizDrawHour" placeholder="YYYY-MM-DDTHH" />
+                      </div>
+                      <div class="quiz-draw-buttons">
+                        <button id="btnQuizDraw" class="btn btn-primary" disabled>Draw this hour</button>
+                        <button id="btnQuizRedraw" class="btn btn-quiet" disabled>Redraw</button>
+                        <button id="btnQuizReplay" class="btn btn-quiet" disabled>Show winner again</button>
+                      </div>
+                    </div>
+                    <p class="note quiz-error" id="quizDrawError"></p>
+                  </div>
+                  <div class="quiz-claim-panel">
+                    <h3>Claim code</h3>
+                    <div class="field">
+                      <label for="quizClaimCode">Winner's phone code</label>
+                      <input type="text" id="quizClaimCode" autocomplete="off" spellcheck="false" placeholder="ABCD-1234" />
+                    </div>
+                    <div class="quiz-claim-actions">
+                      <button id="btnQuizVerify" class="btn btn-quiet" disabled>Check code</button>
+                      <button id="btnQuizRedeem" class="btn btn-primary" disabled>Redeem code</button>
+                    </div>
+                    <p class="note quiz-claim-result" id="quizClaimResult"></p>
+                  </div>
+                </div>
+                <div class="quiz-audit" id="quizDrawAudit"></div>
+              </div>
+
               <div class="card">
                 <div class="card-head"><h2>Turntable scale</h2></div>
                 <p class="note">Draw a line across the disk and the base. Press Turn. Enter how many degrees it stopped short (+) or overshot (−).</p>
