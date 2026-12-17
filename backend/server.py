@@ -624,6 +624,16 @@ def _safe_all_off(cfg: Dict[str, Any], hub: Optional[ScannerHub] = None) -> None
 # =============================================================================
 # FastAPI app factory
 # =============================================================================
+def public_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Copy config for browsers without cloud quiz tokens."""
+    safe = json.loads(json.dumps(cfg))
+    quiz = safe.get("quiz")
+    if isinstance(quiz, dict):
+        quiz.pop("operator_token", None)
+        quiz.pop("sync_token", None)
+    return safe
+
+
 def create_app(cfg: Dict[str, Any]) -> FastAPI:
     app = FastAPI(title="TriScan 3D Scanner API")
     hub = ScannerHub(cfg)
@@ -780,7 +790,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     # -------------------------------------------------------------------------
     @app.get("/api/config")
     def get_config() -> Dict[str, Any]:
-        return cfg
+        return public_config(cfg)
 
     @app.get("/api/health")
     def get_health() -> Dict[str, Any]:

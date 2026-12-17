@@ -41,8 +41,16 @@ DEFAULT_CONFIG_PATH = ROOT_DIR / "config.json"
 # =============================================================================
 # Config and runtime directories
 # =============================================================================
+def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> None:
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _deep_merge(base[key], value)
+        else:
+            base[key] = value
+
+
 def load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
-    """Load config.json and create runtime directories if missing."""
+    """Load config.json, merge config.local.json when present, and ensure dirs."""
     path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
     if not path.exists():
         raise FileNotFoundError(
@@ -51,6 +59,10 @@ def load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
         )
     with path.open("r", encoding="utf-8") as f:
         cfg = json.load(f)
+    local_path = path.with_name("config.local.json")
+    if local_path.exists():
+        with local_path.open("r", encoding="utf-8") as f:
+            _deep_merge(cfg, json.load(f))
     ensure_runtime_dirs(cfg)
     return cfg
 
@@ -62,13 +74,22 @@ def resolve_project_path(rel_or_abs: str | Path) -> Path:
 
 
 def ensure_runtime_dirs(cfg: Dict[str, Any]) -> Tuple[Path, Path]:
-    """Create calib/ and scans/ folders automatically if missing."""
+    """Create calib/, scans/, and data/ folders automatically if missing."""
     paths_cfg = cfg.get("paths", {})
     calib_dir = resolve_project_path(paths_cfg.get("calib_dir", "calib"))
     scans_dir = resolve_project_path(paths_cfg.get("scans_dir", "scans"))
+    data_dir = resolve_project_path(paths_cfg.get("data_dir", "data"))
     calib_dir.mkdir(parents=True, exist_ok=True)
     scans_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
     return calib_dir, scans_dir
+
+
+def data_file_path(cfg: Dict[str, Any], name: str) -> Path:
+    """Return a path inside the private data folder, creating it if needed."""
+    data_dir = resolve_project_path(cfg.get("paths", {}).get("data_dir", "data"))
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return data_dir / name
 
 
 def manual_hspr_correction(hspr_current: float, degrees_short: float) -> float:

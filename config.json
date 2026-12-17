@@ -132,6 +132,7 @@
   "paths": {
     "scans_dir": "scans",
     "calib_dir": "calib",
+    "data_dir": "data",
     "sample_ply": "sample_data/demo_cube.ply"
   },
   "server": {

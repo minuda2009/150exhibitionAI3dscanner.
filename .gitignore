@@ -14,3 +14,4 @@ firmware/controller/secrets.h
 firmware/camera/secrets.h
 scans/quiz_cloud_cache.json
 quiz-web/.env.local
+data/quiz_cloud_cache.json
