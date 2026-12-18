@@ -73,6 +73,8 @@ The scanner's `Scanner3D` Wi-Fi has **no internet**. Your laptop uses two connec
 
 The ESP32 `Scanner3D` access point has a **5-client limit**: 3 ESP32-CAMs + 1 scanner laptop = 4, with 1 spare. Visitors use **mobile data** for the quiz and do not join `Scanner3D`.
 
+See [`quiz-web/README.md`](quiz-web/README.md) for quiz setup, Upstash, Vercel environment-variable names, deploy, and operator token handling. Run the two team drills on Preview only; Production is read-only on the day. See [`docs/quiz-day-of-drills.md`](docs/quiz-day-of-drills.md).
+
 ### Hardware & Route Security
 
 See [`docs/quiz-offline-checklist.md`](docs/quiz-offline-checklist.md) for the cloud sync, offline claim check, queued redeem, and redraw-block checklist.
@@ -208,4 +210,4 @@ python -m unittest tests/test_geometry.py
 - **No internet while on `Scanner3D`:** Make sure Gateway is empty on `Scanner3D`, then check Ethernet or USB phone tethering and click **Check Network**.
 - **LEDs stay ON when commanded OFF (or opposite):** Flip `LIGHTS_ACTIVE_LEVEL` (`HIGH` <-> `LOW`) in `firmware/controller/controller.ino`.
 - **Acrylic plate shows faint laser ghost dots:** Run **1. Masks (SAM 2)** before **2. Laser Cloud**, and keep `scan.min_z_mm` at `-0.5` in `config.json`.
-- **QR code quiz (`http://192.168.4.2:8000/quiz`) won't load on phone:** Check the phone joined `Scanner3D` Wi-Fi and disable mobile data briefly if the phone refuses local HTTP.
+- **QR code quiz won't load on phone:** The cloud quiz uses mobile data; confirm the QR points to the cloud URL. For the local `/quiz` fallback only, join `Scanner3D` and allow local HTTP.
