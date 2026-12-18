@@ -22,7 +22,7 @@ Use this checklist before the exhibition opens and whenever the cloud connection
 
 - **Check code** uses the last synced draw and claim list. The card shows `Offline check · <age>` and a clear decision.
 - A valid, unredeemed code shows **OK to give the print slot (offline check)**.
-- A redeemed, expired, revoked, or redrawn code shows **Do not give the print slot yet.**
+- A redeemed, expired, revoked, or redrawn code shows **Do not give the print slot yet**
 - A code that is not in the cache shows: **Not in the offline cache. It may be newer than the last sync. Retry when online.**
 - **Redeem code** stores the redeem in the local queue. The queue row shows only a masked code, for example `****-1234`.
 - **Redraw** stays disabled for an hour while a redeem for that hour is queued. The backend also rejects that redraw with `409`.

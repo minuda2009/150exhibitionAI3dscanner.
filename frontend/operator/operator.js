@@ -481,7 +481,7 @@ async function verifyQuizClaim() {
     });
     if (result.offline) {
       setClaimSource(`Offline check · ${formatCacheAge(result.cache_age_seconds)}`, "warn");
-      const decision = result.decision || "Do not give the print slot yet.";
+      const decision = result.decision || "Do not give the print slot yet";
       setClaimDecision(decision, decision.startsWith("OK") ? "ok" : "bad");
     } else {
       setClaimSource("");

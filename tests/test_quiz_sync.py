@@ -197,11 +197,11 @@ def test_offline_verify_decision_states(tmp_path: Path) -> None:
     )
     result = redeemed.verify(CODE, now_ms=_ms("2026-12-15T04:36:00.000Z"))
     assert result["redeemed"] is True
-    assert result["decision"] == "Do not give the print slot yet."
+    assert result["decision"] == "Do not give the print slot yet"
 
     expired = cache.verify(CODE, now_ms=_ms("2026-12-15T04:41:00.000Z"))
     assert expired["expired"] is True
-    assert expired["decision"] == "Do not give the print slot yet."
+    assert expired["decision"] == "Do not give the print slot yet"
 
     revoked = QuizSyncCache(tmp_path / "revoked.json", TOKEN)
     revoked.apply(
@@ -217,7 +217,7 @@ def test_offline_verify_decision_states(tmp_path: Path) -> None:
     )
     result = revoked.verify(CODE, now_ms=_ms("2026-12-15T04:36:00.000Z"))
     assert result["reason"] == "redrawn"
-    assert result["decision"] == "Do not give the print slot yet."
+    assert result["decision"] == "Do not give the print slot yet"
 
 
 def _queue(tmp_path: Path) -> RedeemQueue:

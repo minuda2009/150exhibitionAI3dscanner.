@@ -230,11 +230,11 @@ class QuizSyncCache:
             }
             normalized = normalize_claim_code(code)
             if len(normalized) != 8 or any(ch not in CROCKFORD_ALPHABET for ch in normalized):
-                return {**base, "valid": False, "reason": "not_found", "decision": "Do not give the print slot yet."}
+                return {**base, "valid": False, "reason": "not_found", "decision": "Do not give the print slot yet"}
             claim = self._claim_for_code(normalized)
             if claim is None:
                 reason = "not_in_cache_yet" if self._not_in_cache_yet(now_ms) else "not_found"
-                return {**base, "valid": False, "reason": reason, "decision": "Do not give the print slot yet."}
+                return {**base, "valid": False, "reason": reason, "decision": "Do not give the print slot yet"}
 
             result = {
                 **base,
@@ -256,12 +256,12 @@ class QuizSyncCache:
                     {
                         "valid": False,
                         "reason": "redrawn" if draw.get("status") == "redrawn" or draw.get("redrawn_at") else "revoked",
-                        "decision": "Do not give the print slot yet.",
+                        "decision": "Do not give the print slot yet",
                     }
                 )
                 return result
             if claim.get("redeemed_at"):
-                result["decision"] = "Do not give the print slot yet."
+                result["decision"] = "Do not give the print slot yet"
                 return result
             expires = parse_iso(claim.get("expires_at"))
             if expires is not None and now_ms >= int(expires.timestamp() * 1000):
@@ -270,7 +270,7 @@ class QuizSyncCache:
                         "valid": False,
                         "expired": True,
                         "reason": "expired",
-                        "decision": "Do not give the print slot yet.",
+                        "decision": "Do not give the print slot yet",
                     }
                 )
             return result
