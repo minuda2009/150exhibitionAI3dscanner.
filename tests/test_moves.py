@@ -156,6 +156,8 @@ class FakeController:
 @pytest.fixture()
 def client_and_fake():
     cfg = load_config()
+    cfg["hardware"]["wifi_password"] = "test-password"
+    cfg["hardware"]["api_secret"] = "test-api-key"
     client = HardwareClient(cfg)
     fake = FakeController()
     client.session = fake

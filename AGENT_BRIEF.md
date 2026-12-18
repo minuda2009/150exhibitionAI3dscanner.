@@ -15,7 +15,7 @@ Do not trust this brief blindly either — confirm each issue in the code before
 
 | Part | What | Where |
 |---|---|---|
-| Controller | ESP32-WROOM DevKit. Runs Wi-Fi AP **Scanner3D** (pw `scan12345`) at 192.168.4.1. HTTP API: `/ping /status /step /laser /lights /zero /release /all_off` (all but `/ping` need `?key=`) | `firmware/controller/controller.ino` |
+| Controller | ESP32-WROOM DevKit. Runs a hidden Wi-Fi AP **Scanner3D** (max 5 clients) at 192.168.4.1. HTTP API: `/ping /status /step /laser /lights /zero /release /all_off` (all but `/ping` need `?key=`) | `firmware/controller/controller.ino` |
 | Cameras | 3× ESP32-CAM AI-Thinker (OV2640) at .11 top +38°, .12 side 0°, .13 bottom −32° (looks up through a 250 mm clear acrylic disk). `/ping /capture /lock /unlock` | `firmware/camera/camera.ino` (set `CAM_ID` per board) |
 | Turntable | 28BYJ-48 + ULN2003 on GPIO 25/26/27/14. **Friction drive: GT2 20T pulley wrapped in an O-ring (ID 14–15 mm, 2.5–3 mm thick) pressing the 250 mm acrylic disk** sitting on a 200 mm square lazy-Susan | controller |
 | Lasers | 3× 650 nm 5 mW line lasers (Class 3R) on GPIO 16/17/18 via transistors | controller |
@@ -40,7 +40,7 @@ The JSON field is still `free_print_winner` for compatibility; it means "may ord
 4. **Demo mode must always work** end to end. It's the fallback if hardware fails on the day.
 5. **Laser safety stays.** Never weaken the controller watchdog, the "one laser at a time" rule or all-off on stop/exit. Strengthen them if anything.
 6. **No heavy new dependencies.** No torch/CUDA on the laptop. Keep the install small.
-7. **Secret:** `triscan-local-key` must be changed in both `config.json` (hardware.api_secret) and `controller.ino` (API_KEY). Never print it in UI or logs.
+7. **Secrets:** copy `config.local.example.json` to `config.local.json` and `firmware/secrets.example.h` to `firmware/secrets.h`, then set real values. Both local files are gitignored. Never commit, print, or log secrets. Real-hardware mode refuses empty or `CHANGE_ME` values.
 8. **Keep code readable for students:** each file starts with a "What it does / How to run" header. Comments explain why, not what.
 9. Tests must pass: `pytest` (was 4/4) plus the virtual scanner check (~0.2 mm error). Add tests for anything you fix.
 
