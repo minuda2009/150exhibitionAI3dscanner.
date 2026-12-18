@@ -70,6 +70,7 @@ from scanner.common import (
     load_config,
     load_ply_points,
     manual_hspr_correction,
+    mask_secrets,
     resolve_project_path,
     save_calib,
     save_config,
@@ -449,13 +450,16 @@ class ScannerHub:
                 self._save_quiz_draw()
                 payload = {**payload, "draw": draw}
         elif event_type in ("log", "error"):
+            message = mask_secrets(str(payload.get("message", "")), self.cfg)
+            fix = mask_secrets(str(payload.get("fix", "")), self.cfg)
             entry = {
                 "time": datetime.now().strftime("%H:%M:%S"),
                 "type": event_type,
-                "message": payload.get("message", ""),
-                "fix": payload.get("fix", ""),
+                "message": message,
+                "fix": fix,
                 "level": payload.get("level", "error" if event_type == "error" else "info"),
             }
+            payload = {**payload, "message": message, "fix": fix}
             logs = self.state["logs"]
             logs.append(entry)
             if len(logs) > 120:
@@ -476,7 +480,10 @@ class ScannerHub:
             self.clients.discard(ws)
 
     def make_emitter(self) -> EventEmitter:
-        return EventEmitter(callback=self.emit)
+        return EventEmitter(
+            callback=self.emit,
+            redact=lambda text: mask_secrets(text, self.cfg),
+        )
 
     def start_background_job(self, name: str, target_fn: Any) -> None:
         with self.job_lock:
