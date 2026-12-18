@@ -73,7 +73,9 @@ def _payload(**overrides):
 
 
 def test_shared_normalisation_vectors_match_cloud() -> None:
-    vectors = json.loads(Path("tests/fixtures/claim_normalisation.json").read_text(encoding="utf-8"))
+    vectors = json.loads(
+        (Path(__file__).parent / "fixtures" / "claim_normalisation.json").read_text(encoding="utf-8")
+    )
     for vector in vectors:
         assert normalize_claim_code(vector["input"]) == vector["normalized"]
 
