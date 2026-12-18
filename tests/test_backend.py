@@ -12,6 +12,7 @@ How to run:
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -148,3 +149,46 @@ def test_network_falls_back_to_local_quiz(tmp_path: Path, monkeypatch) -> None:
 
     assert data["quiz_url"] == data["quiz_local_url"]
     assert data["quiz_cloud_url"] == ""
+
+
+def _temp_cfg_without_local(tmp_path: Path) -> dict:
+    source = Path(__file__).resolve().parent.parent / "config.json"
+    config_path = tmp_path / "config.json"
+    config_path.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    cfg = load_config(config_path)
+    cfg["paths"]["calib_dir"] = str(tmp_path / "calib")
+    cfg["paths"]["scans_dir"] = str(tmp_path / "scans")
+    cfg["paths"]["data_dir"] = str(tmp_path / "data")
+    cfg["paths"]["sample_ply"] = str(tmp_path / "demo.ply")
+    cfg["kiosk"]["demo_mode_default"] = True
+    cfg["server"]["trusted_ips"] = ["127.0.0.1", "testserver", "testclient"]
+    cfg["server"]["demo_step_delay_s"] = 0.001
+    return cfg
+
+
+def test_demo_scan_completes_without_config_local(tmp_path: Path, monkeypatch) -> None:
+    cfg = _temp_cfg_without_local(tmp_path)
+
+    class FailHardware:
+        def __init__(self, cfg):
+            raise AssertionError("real hardware must not be used in demo mode")
+
+    monkeypatch.setattr(server, "HardwareClient", FailHardware)
+
+    app = server.create_app(cfg)
+    with TestClient(app) as client:
+        assert client.post("/api/demo?enabled=true").status_code == 200
+        started = client.post("/api/scan/start", json={"name": "demo", "demo": True, "quick": True})
+        assert started.status_code == 200
+        assert started.json()["demo"] is True
+
+        state = {}
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            state = client.get("/api/health").json()["state"]
+            if state.get("mode") == "result":
+                break
+            time.sleep(0.02)
+
+        assert state.get("mode") == "result"
+        assert state["active_result"]["scan_name"] == "demo_cube"
