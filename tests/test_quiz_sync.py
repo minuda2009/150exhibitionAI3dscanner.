@@ -135,6 +135,28 @@ def test_not_in_cache_yet_uses_latest_closed_hour_plus_five_minutes(tmp_path: Pa
     assert fresh.verify("ABCD-9999", now_ms=_ms("2026-12-15T04:40:00.000Z"))["reason"] == "not_found"
 
 
+def test_missing_code_after_stale_sync_is_not_in_cache_yet(tmp_path: Path) -> None:
+    cache = QuizSyncCache(tmp_path / "stale.json", TOKEN, now=lambda: _ms(SERVER_TIME) / 1000)
+    cache.apply(_payload(), received_at_ms=_ms(SERVER_TIME))
+    result = cache.verify("ABCD-9999", now_ms=_ms("2026-12-15T04:40:00.000Z"))
+    assert result["valid"] is False
+    assert result["reason"] == "not_in_cache_yet"
+    assert result["decision"] == "Do not give the print slot yet"
+
+
+def test_missing_code_after_fresh_sync_is_not_found(tmp_path: Path) -> None:
+    cache = QuizSyncCache(
+        tmp_path / "fresh.json",
+        TOKEN,
+        now=lambda: _ms("2026-12-15T04:40:00.000Z") / 1000,
+    )
+    cache.apply(_payload(server_time="2026-12-15T04:36:00.000Z"), received_at_ms=_ms("2026-12-15T04:36:00.000Z"))
+    result = cache.verify("ABCD-9999", now_ms=_ms("2026-12-15T04:40:00.000Z"))
+    assert result["valid"] is False
+    assert result["reason"] == "not_found"
+    assert result["decision"] == "Do not give the print slot yet"
+
+
 class FakeSyncClient:
     def __init__(self, payload=None, error=None):
         self.payload = payload or _payload()
