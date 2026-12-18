@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -518,3 +518,95 @@ def test_cloud_client_sends_offline_redeemed_at() -> None:
         "idempotency_key": "idem-1",
         "redeemed_at": "2026-12-15T04:35:00.000Z",
     }
+
+
+def test_offline_sync_verify_queue_flush_then_redraw(tmp_path: Path, monkeypatch) -> None:
+    token = "sync-" + "s" * 60
+    monkeypatch.setenv("QUIZ_SYNC_TOKEN", token)
+    config_path = _write_config(tmp_path)
+    (tmp_path / "config.local.json").write_text(
+        json.dumps({"quiz": {"public_url": "https://quiz.example.com", "sync_token": token}}),
+        encoding="utf-8",
+    )
+    cfg = load_config(config_path)
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    expires = (now + timedelta(minutes=10)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    hour = colombo_hour_key(now - timedelta(hours=1))
+    payload = {
+        "server_time": now_iso,
+        "next_since": now_iso,
+        "draws": [],
+        "claims": [
+            {
+                "claim_id": "c1",
+                "nickname": "Asha",
+                "score": 8,
+                "hour": hour,
+                "issued_at": now_iso,
+                "drawn_at": now_iso,
+                "expires_at": expires,
+                "redeemed_at": None,
+                "redeemed_by": None,
+                "revoked_at": None,
+                "claim_fingerprint": claim_fingerprint("ABCD-1234", token),
+            }
+        ],
+        "redemptions": [],
+    }
+
+    class Cloud:
+        offline = True
+        redeemed_at = None
+
+        def sync(self, since=None):
+            return payload
+
+        def verify_claim(self, code):
+            raise QuizCloudError("Cloud quiz is offline.", 0)
+
+        def redeem_claim(self, code, key, redeemed_at=None):
+            if self.offline:
+                raise QuizCloudError("Cloud quiz is offline.", 0)
+            self.redeemed_at = now_iso
+            return {"ok": True, "nickname": "Asha", "score": 8, "hour": hour, "redeemed_at": now_iso}
+
+        def redraw(self, hour, reason=None):
+            return {
+                "state": "drawn",
+                "hour": hour,
+                "mode": "full_marks",
+                "entries_count": 1,
+                "winner_nickname": "Bimal",
+                "winner_score": 8,
+                "drawn_at": now_iso,
+                "claim_window_ends_at": expires,
+                "status": "active",
+                "entries": [{"nickname": "Bimal", "score": 8, "total": 8}],
+            }
+
+    cloud = Cloud()
+    app = _fake_app(tmp_path, monkeypatch, cloud)
+    with TestClient(app) as client:
+        client.post("/api/quiz/sync/refresh")
+        verify = client.post("/api/quiz/cloud/claim/verify", json={"code": "ABCD-1234"})
+        assert verify.status_code == 200
+        assert verify.json()["offline"] is True
+        assert verify.json()["valid"] is True
+
+        redeem = client.post(
+            "/api/quiz/cloud/claim/redeem",
+            json={"code": "ABCD-1234", "idempotency_key": "offline-flow-1"},
+        )
+        assert redeem.status_code == 202
+        assert client.post("/api/quiz/cloud/draw/redraw", json={"hour": hour}).status_code == 409
+
+        cloud.offline = False
+        flushed = client.post("/api/quiz/claim/queue/flush")
+        assert flushed.status_code == 200
+        assert flushed.json()["pending_redeems"] == 0
+        assert flushed.json()["items"][0]["status"] == "done"
+
+        redraw = client.post("/api/quiz/cloud/draw/redraw", json={"hour": hour})
+        assert redraw.status_code == 200
+        assert redraw.json()["draw"]["winner_nickname"] == "Bimal"

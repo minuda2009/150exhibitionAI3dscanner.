@@ -71,6 +71,8 @@ Because the ESP32 `Scanner3D` access point has an **8-device Wi-Fi limit** (3 ES
 
 ### Hardware & Route Security
 
+See [`docs/quiz-offline-checklist.md`](docs/quiz-offline-checklist.md) for the cloud sync, offline claim check, queued redeem, and redraw-block checklist.
+
 Hardware, scan, calibration, processing, demo, and visitor-control API routes (`/api/hardware/*`, `/api/scan/*`, `/api/calibration/*`, `/api/process/*`, `/api/visitor/*`, `/api/demo`) only accept requests from `127.0.0.1` and IPs listed in `server.trusted_ips` in `config.json` (default `["127.0.0.1", "10.0.0.2"]`); untrusted devices such as quiz phones receive `403`. `/quiz`, `/api/quiz/*`, `/visitor/`, and `/ws` stay open.
 
 ---
