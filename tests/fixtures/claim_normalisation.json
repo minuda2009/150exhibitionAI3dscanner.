@@ -1,0 +1,8 @@
+[
+  { "input": "ABCD-1234", "normalized": "ABCD1234" },
+  { "input": "abcd 1234", "normalized": "ABCD1234" },
+  { "input": "  ab-cd-12-34  ", "normalized": "ABCD1234" },
+  { "input": "I0O-1L", "normalized": "10011" },
+  { "input": "O0I1L", "normalized": "00111" },
+  { "input": "i l o 0", "normalized": "1100" }
+]
