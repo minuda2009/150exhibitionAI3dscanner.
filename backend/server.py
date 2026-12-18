@@ -43,8 +43,9 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from backend.quiz_cloud import QuizCloudError, client_from_config, public_draw
+from backend.quiz_cloud import QuizCloudError, client_from_config, cloud_settings, public_draw
 from backend.quiz_data import QuizStore
+from backend.quiz_sync import QuizSyncCache, QuizSyncService
 from backend.quiz_time import COLOMBO
 from scanner.calibrate import (
     calibrate_intrinsics,
@@ -722,6 +723,11 @@ def _cache_existing_draw(hub: "ScannerHub", exc: QuizCloudError) -> None:
 def create_app(cfg: Dict[str, Any]) -> FastAPI:
     app = FastAPI(title="TriScan 3D Scanner API")
     hub = ScannerHub(cfg)
+    quiz_sync_cache = QuizSyncCache(
+        data_file_path(cfg, "quiz_sync_cache.json"),
+        cloud_settings(cfg)["sync_token"],
+    )
+    quiz_sync = QuizSyncService(cfg, quiz_sync_cache)
     _, scans_dir = ensure_runtime_dirs(cfg)
     _ensure_demo_sample_ply(resolve_project_path(cfg["paths"]["sample_ply"]))
 
@@ -817,6 +823,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     @app.on_event("startup")
     async def on_startup() -> None:
         hub.loop = asyncio.get_running_loop()
+        quiz_sync.start()
 
         migrated = migrate_turntable_hspr(cfg)
         if migrated:
@@ -843,6 +850,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.on_event("shutdown")
     async def on_shutdown() -> None:
+        quiz_sync.stop()
         _safe_all_off(cfg, hub)
 
     # -------------------------------------------------------------------------
@@ -1431,6 +1439,14 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     # -------------------------------------------------------------------------
     # Cloud quiz proxy. Tokens stay on the laptop and never reach the browser.
     # -------------------------------------------------------------------------
+    @app.get("/api/quiz/sync/status")
+    def quiz_sync_status() -> Dict[str, Any]:
+        return quiz_sync.status()
+
+    @app.post("/api/quiz/sync/refresh")
+    def quiz_sync_refresh() -> Dict[str, Any]:
+        return quiz_sync.refresh_once()
+
     @app.get("/api/quiz/cloud/health")
     def quiz_cloud_health() -> Any:
         try:

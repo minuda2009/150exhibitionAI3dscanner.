@@ -1,0 +1,175 @@
+"""Tests for the laptop-side cloud quiz cache."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from backend.quiz_cloud import QuizCloudError
+from backend.quiz_sync import (
+    QuizSyncCache,
+    QuizSyncService,
+    claim_fingerprint,
+    normalize_claim_code,
+)
+
+TOKEN = "s" * 64
+CODE = "ABCD-1234"
+SERVER_TIME = "2026-12-15T04:30:00.000Z"
+
+
+def _ms(value: str) -> float:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1000
+
+
+def _payload(**overrides):
+    payload = {
+        "server_time": SERVER_TIME,
+        "next_since": SERVER_TIME,
+        "draws": [
+            {
+                "hour": "2026-12-15T09",
+                "mode": "full_marks",
+                "entries_count": 1,
+                "winner_nickname": "Asha",
+                "winner_score": 8,
+                "winner_submitted_at": None,
+                "drawn_at": "2026-12-15T04:30:00.000Z",
+                "claim_window_ends_at": "2026-12-15T04:40:00.000Z",
+                "claim_redeemed_at": None,
+                "status": "active",
+                "redrawn_at": None,
+                "entries": [{"nickname": "Asha", "score": 8, "total": 8, "submitted_at": None}],
+            }
+        ],
+        "claims": [
+            {
+                "claim_id": "claim-1",
+                "entry_id": "entry-secret",
+                "draw_id": "draw-secret",
+                "hour": "2026-12-15T09",
+                "nickname": "Asha",
+                "score": 8,
+                "code_hash": "claim-hash-secret",
+                "issued_at": "2026-12-15T04:30:00.000Z",
+                "drawn_at": "2026-12-15T04:30:00.000Z",
+                "expires_at": "2026-12-15T04:40:00.000Z",
+                "redeemed_at": None,
+                "redeemed_by": None,
+                "revoked_at": None,
+                "idempotency_key": "idem-secret",
+                "claim_fingerprint": claim_fingerprint(CODE, TOKEN),
+            }
+        ],
+        "redemptions": [],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_shared_normalisation_vectors_match_cloud() -> None:
+    vectors = json.loads(Path("tests/fixtures/claim_normalisation.json").read_text(encoding="utf-8"))
+    for vector in vectors:
+        assert normalize_claim_code(vector["input"]) == vector["normalized"]
+
+
+def test_cache_never_stores_codes_hashes_or_tokens(tmp_path: Path) -> None:
+    cache = QuizSyncCache(tmp_path / "quiz_sync_cache.json", TOKEN, now=lambda: _ms(SERVER_TIME) / 1000)
+    cache.apply(_payload(), received_at_ms=_ms(SERVER_TIME))
+
+    raw = (tmp_path / "quiz_sync_cache.json").read_text(encoding="utf-8")
+    assert "ABCD1234" not in raw
+    assert CODE not in raw
+    assert "claim-hash-secret" not in raw
+    assert "idem-secret" not in raw
+    assert "entry-secret" not in raw
+    assert "draw-secret" not in raw
+    assert "operator_token" not in raw
+    assert "sync_token" not in raw
+    assert claim_fingerprint(CODE, TOKEN) in raw
+
+    reloaded = QuizSyncCache(tmp_path / "quiz_sync_cache.json", TOKEN)
+    result = reloaded.verify(CODE, now_ms=_ms("2026-12-15T04:35:00.000Z"))
+    assert result["valid"] is True
+    assert result["offline"] is True
+    assert result["decision"] == "OK to give the print slot (offline check)"
+
+
+def test_cache_uses_server_clock_offset_and_warns(tmp_path: Path) -> None:
+    local_ms = _ms("2026-12-15T04:27:00.000Z")
+    cache = QuizSyncCache(
+        tmp_path / "quiz_sync_cache.json",
+        TOKEN,
+        now=lambda: _ms("2026-12-15T04:29:00.000Z") / 1000,
+    )
+    cache.apply(_payload(), received_at_ms=local_ms)
+
+    assert cache.clock_offset_ms == 180_000
+    assert cache.cache_age_seconds() == 120
+    status = cache.status()
+    assert status["clock_offset_seconds"] == 180.0
+    assert status["clock_skew_warning"] is True
+
+
+def test_not_in_cache_yet_uses_latest_closed_hour_plus_five_minutes(tmp_path: Path) -> None:
+    stale = QuizSyncCache(
+        tmp_path / "stale.json",
+        TOKEN,
+        now=lambda: _ms("2026-12-15T04:10:00.000Z") / 1000,
+    )
+    stale.apply(_payload(), received_at_ms=_ms(SERVER_TIME))
+    # Colombo 10:10, latest closed hour ended at 10:00; cache is from 10:00.
+    assert stale.verify("ABCD-9999", now_ms=_ms("2026-12-15T04:40:00.000Z"))["reason"] == "not_in_cache_yet"
+
+    fresh = QuizSyncCache(
+        tmp_path / "fresh.json",
+        TOKEN,
+        now=lambda: _ms("2026-12-15T04:40:00.000Z") / 1000,
+    )
+    fresh.apply(_payload(server_time="2026-12-15T04:36:00.000Z"), received_at_ms=_ms("2026-12-15T04:36:00.000Z"))
+    assert fresh.verify("ABCD-9999", now_ms=_ms("2026-12-15T04:40:00.000Z"))["reason"] == "not_found"
+
+
+class FakeSyncClient:
+    def __init__(self, payload=None, error=None):
+        self.payload = payload or _payload()
+        self.error = error
+        self.calls = []
+
+    def sync(self, since=None):
+        self.calls.append(since)
+        if self.error:
+            raise self.error
+        return self.payload
+
+
+def test_sync_service_refreshes_and_advances_since(tmp_path: Path) -> None:
+    cfg = {"quiz": {"public_url": "https://quiz.example.com", "sync_token": TOKEN}}
+    cache = QuizSyncCache(tmp_path / "cache.json", TOKEN, now=lambda: _ms(SERVER_TIME) / 1000)
+    fake = FakeSyncClient()
+    service = QuizSyncService(cfg, cache, client_factory=lambda _cfg: fake, now=lambda: _ms(SERVER_TIME) / 1000)
+
+    assert service.configured is True
+    first = service.refresh_once()
+    assert first["online"] is True
+    assert fake.calls == [None]
+    assert cache.next_since == SERVER_TIME
+
+    service.refresh_once()
+    assert fake.calls == [None, SERVER_TIME]
+
+
+def test_sync_failure_keeps_cache_and_records_error(tmp_path: Path) -> None:
+    cfg = {"quiz": {"public_url": "https://quiz.example.com", "sync_token": TOKEN}}
+    cache = QuizSyncCache(tmp_path / "cache.json", TOKEN, now=lambda: _ms(SERVER_TIME) / 1000)
+    cache.apply(_payload(), received_at_ms=_ms(SERVER_TIME))
+    fake = FakeSyncClient(error=QuizCloudError("Cloud quiz is offline.", 0))
+    service = QuizSyncService(cfg, cache, client_factory=lambda _cfg: fake, now=lambda: _ms(SERVER_TIME) / 1000)
+
+    status = service.refresh_once()
+    assert status["online"] is False
+    assert "offline" in status["last_error"]
+    assert cache.verify(CODE, now_ms=_ms("2026-12-15T04:35:00.000Z"))["valid"] is True
