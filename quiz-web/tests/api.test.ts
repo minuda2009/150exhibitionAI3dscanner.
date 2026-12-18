@@ -436,6 +436,13 @@ describe("claims", () => {
   test("rejects claim calls without the operator token", async () => {
     const verify = await handleClaimVerify(deps, { authorization: "Bearer wrong", code: "ABCD-EFGH" });
     expectStatus(verify, 401);
+    const redeem = await handleClaimRedeem(deps, {
+      authorization: "Bearer wrong",
+      code: "ABCD-EFGH",
+      idempotencyKey: "no-operator-token",
+      redeemedAt: "2026-12-15T04:35:00.000Z",
+    });
+    expectStatus(redeem, 401);
   });
 
   test.each([
