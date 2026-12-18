@@ -122,6 +122,7 @@ def test_drills_use_masked_codes_and_final_raw_code_check() -> None:
     assert "`****-1234`" in text
     assert "Press **Retry queued** again" in text
     assert "The row stays **Done**" in text
+    assert "press Retry queued again; the row stays Done" in text
     assert "raw codes" in text
     assert "data/quiz_redeem_queue.json" in text
 

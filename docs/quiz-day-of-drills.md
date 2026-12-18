@@ -55,6 +55,8 @@ Run after Drill A. Estimated time: **20–25 minutes**.
 | 11 | Press **Retry queued** again. | A repeated flush is idempotent. | The row stays **Done** and no second redemption appears. |
 | 12 | Check drill notes, logs, and `data/quiz_redeem_queue.json` for raw codes. | The team has not leaked a raw code into notes, logs, or the queue file. | Only masked codes such as `****-1234` appear; no raw claim code is present. |
 
+A repeated flush is safe: press Retry queued again; the row stays Done.
+
 ## Production smoke check on the day
 
 Production is read-only. Do not run Drill A or Drill B against it.
