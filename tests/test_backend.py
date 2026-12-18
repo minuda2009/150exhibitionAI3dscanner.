@@ -15,6 +15,7 @@ import json
 import time
 from pathlib import Path
 
+import requests
 from fastapi.testclient import TestClient
 
 import backend.server as server
@@ -192,3 +193,43 @@ def test_demo_scan_completes_without_config_local(tmp_path: Path, monkeypatch) -
 
         assert state.get("mode") == "result"
         assert state["active_result"]["scan_name"] == "demo_cube"
+
+
+def test_websocket_error_masks_connection_error(tmp_path: Path, monkeypatch) -> None:
+    cfg = _temp_cfg(tmp_path)
+    cfg["hardware"]["wifi_password"] = "test-password"
+    cfg["hardware"]["api_secret"] = "test-api-key"
+    secret = cfg["hardware"]["api_secret"]
+
+    def fail_sweep(*args, **kwargs):
+        raise requests.ConnectionError(
+            f"connection failed for http://192.168.4.1/status?key={secret}"
+        )
+
+    class FakeHardware:
+        def __init__(self, cfg):
+            pass
+
+        def configure_turntable(self, hspr):
+            pass
+
+        def all_off(self):
+            pass
+
+    monkeypatch.setattr(server, "HardwareClient", FakeHardware)
+    monkeypatch.setattr(server, "capture_turntable_sweep", fail_sweep)
+
+    app = server.create_app(cfg)
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            snapshot = ws.receive_json()
+            assert snapshot["type"] == "state_snapshot"
+
+            started = client.post("/api/calibration/1/turntable")
+            assert started.status_code == 200
+
+            message = ws.receive_json()
+            encoded = json.dumps(message)
+            assert message["type"] == "error"
+            assert secret not in encoded
+            assert "key=***" in encoded
