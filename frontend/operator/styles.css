@@ -421,6 +421,19 @@ input[type="file"]::file-selector-button {
 .quiz-claim-decision { min-height: 1.4em; font-weight: 700; }
 .quiz-claim-decision.ok { color: var(--green); }
 .quiz-claim-decision.bad { color: #ff8e96; }
+.quiz-queue { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+.quiz-queue-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.quiz-queue-head h3 { margin: 0; font-size: 13px; }
+.quiz-queue-list { display: grid; gap: 6px; margin-top: 8px; }
+.quiz-queue-row {
+  display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center;
+  padding: 7px 9px; border-radius: 8px; background: var(--bg); font-size: 12px;
+}
+.quiz-queue-row strong { font-variant-numeric: tabular-nums; }
+.quiz-queue-row .bad { color: #ff8e96; }
+.quiz-queue-row .ok { color: var(--green); }
+.quiz-queue-empty { color: var(--text-3); font-size: 12px; }
+.quiz-queue-empty.bad { color: #ff8e96; }
 .quiz-error { min-height: 1.3em; color: #ff8e96; margin-top: 10px; }
 .quiz-audit { display: grid; gap: 6px; margin-top: 16px; }
 .quiz-audit-title { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }

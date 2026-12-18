@@ -45,7 +45,7 @@ from pydantic import BaseModel
 
 from backend.quiz_cloud import QuizCloudError, client_from_config, cloud_settings, public_draw
 from backend.quiz_data import QuizStore
-from backend.quiz_sync import QuizSyncCache, QuizSyncService
+from backend.quiz_sync import QuizSyncCache, QuizSyncService, RedeemQueue, RedeemQueueConflict
 from backend.quiz_time import COLOMBO
 from scanner.calibrate import (
     calibrate_intrinsics,
@@ -131,6 +131,7 @@ class QuizClaimVerifyRequest(BaseModel):
 class QuizClaimRedeemRequest(BaseModel):
     code: str
     idempotency_key: str
+    redeemed_at: Optional[str] = None
 
 
 # =============================================================================
@@ -727,7 +728,11 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
         data_file_path(cfg, "quiz_sync_cache.json"),
         cloud_settings(cfg)["sync_token"],
     )
-    quiz_sync = QuizSyncService(cfg, quiz_sync_cache)
+    redeem_queue = RedeemQueue(
+        data_file_path(cfg, "quiz_redeem_queue.json"),
+        cloud_settings(cfg)["sync_token"],
+    )
+    quiz_sync = QuizSyncService(cfg, quiz_sync_cache, queue=redeem_queue, client_factory=client_from_config)
     _, scans_dir = ensure_runtime_dirs(cfg)
     _ensure_demo_sample_ply(resolve_project_path(cfg["paths"]["sample_ply"]))
 
@@ -1447,6 +1452,26 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     def quiz_sync_refresh() -> Dict[str, Any]:
         return quiz_sync.refresh_once()
 
+    @app.get("/api/quiz/claim/queue")
+    def quiz_claim_queue() -> Dict[str, Any]:
+        return {"items": redeem_queue.public_items(), **redeem_queue.summary()}
+
+    @app.post("/api/quiz/claim/queue/flush")
+    def quiz_claim_queue_flush() -> Dict[str, Any]:
+        result = quiz_sync.flush_queue()
+        result["items"] = redeem_queue.public_items()
+        return result
+
+    @app.post("/api/quiz/claim/queue/{queue_id}/dismiss")
+    def quiz_claim_queue_dismiss(queue_id: str) -> Dict[str, Any]:
+        try:
+            redeem_queue.dismiss(queue_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Queued redeem not found.") from exc
+        except RedeemQueueConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"ok": True, "items": redeem_queue.public_items(), **redeem_queue.summary()}
+
     @app.get("/api/quiz/cloud/health")
     def quiz_cloud_health() -> Any:
         try:
@@ -1483,6 +1508,11 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/quiz/cloud/draw/redraw")
     def quiz_cloud_redraw(req: QuizRedrawRequest) -> Any:
+        if redeem_queue.has_pending_hour(req.hour):
+            raise HTTPException(
+                status_code=409,
+                detail="A redeem for this hour is queued. Send it before redrawing.",
+            )
         _require_closed_hour(req.hour)
         try:
             data = client_from_config(cfg).redraw(req.hour, req.reason)
@@ -1527,12 +1557,59 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
             raise HTTPException(status_code=400, detail="A claim code is required.")
         if not _IDEMPOTENCY_RE.fullmatch(key):
             raise HTTPException(status_code=400, detail="A valid idempotency_key is required.")
+
+        cached = quiz_sync_cache.verify(code)
+        queued = redeem_queue.find_pending(code)
+        if queued:
+            if queued.get("idempotency_key") == key:
+                return JSONResponse(
+                    status_code=202,
+                    content={
+                        "queued": True,
+                        "queue_id": queued.get("queue_id"),
+                        "idempotency_key": key,
+                        "detail": "Cloud offline. Redeem queued.",
+                    },
+                )
+            raise HTTPException(status_code=409, detail="This claim code is already queued.")
         try:
-            result = client_from_config(cfg).redeem_claim(code, key)
+            result = client_from_config(cfg).redeem_claim(code, key, redeemed_at=req.redeemed_at)
             if result.get("ok"):
                 hub.mark_claim_redeemed(str(result.get("hour") or ""), result.get("redeemed_at"))
+                quiz_sync_cache.mark_redeemed(code, str(result.get("redeemed_at") or ""))
             return result
         except QuizCloudError as exc:
+            if exc.status == 0 or exc.status >= 500:
+                if cached.get("redeemed"):
+                    raise HTTPException(status_code=409, detail="The winner already redeemed the claim code.") from exc
+                if cached.get("reason") in ("expired", "revoked", "redrawn"):
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"The claim cannot be redeemed: {cached['reason']}.",
+                    ) from exc
+                if not cached.get("valid"):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="The code is not in the offline cache. Retry when online.",
+                    ) from exc
+                try:
+                    item = redeem_queue.enqueue(
+                        code,
+                        key,
+                        req.redeemed_at or quiz_sync_cache.corrected_now_iso(),
+                        hour=cached.get("hour"),
+                    )
+                except RedeemQueueConflict as conflict:
+                    raise HTTPException(status_code=409, detail=str(conflict)) from conflict
+                return JSONResponse(
+                    status_code=202,
+                    content={
+                        "queued": True,
+                        "queue_id": item.get("queue_id"),
+                        "idempotency_key": key,
+                        "detail": "Cloud offline. Redeem queued.",
+                    },
+                )
             return _cloud_error_response(exc)
 
     # -------------------------------------------------------------------------

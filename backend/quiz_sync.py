@@ -13,12 +13,13 @@ import json
 import re
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from backend.quiz_cloud import QuizCloudError, client_from_config, cloud_settings, public_draw
-from backend.quiz_time import COLOMBO, UTC
+from backend.quiz_time import COLOMBO
 
 CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 CLAIM_FIELDS = (
@@ -35,7 +36,6 @@ CLAIM_FIELDS = (
     "claim_fingerprint",
 )
 CLOCK_WARNING_MS = 2 * 60 * 1000
-REDEEM_TOLERANCE_MS = 2 * 60 * 1000
 
 
 def normalize_claim_code(value: Any) -> str:
@@ -307,6 +307,7 @@ class QuizSyncService:
         cfg: Dict[str, Any],
         cache: QuizSyncCache,
         *,
+        queue: Optional["RedeemQueue"] = None,
         client_factory: Callable[[Dict[str, Any]], Any] = client_from_config,
         interval_s: Optional[float] = None,
         now: Callable[[], float] = time.time,
@@ -314,6 +315,7 @@ class QuizSyncService:
         settings = cloud_settings(cfg)
         self.cfg = cfg
         self.cache = cache
+        self.queue = queue
         self.configured = bool(settings["base_url"] and settings["sync_token"])
         self.interval_s = max(10.0, float(interval_s if interval_s is not None else cfg.get("quiz", {}).get("sync_interval_seconds", 30)))
         self._client_factory = client_factory
@@ -326,7 +328,9 @@ class QuizSyncService:
 
     def status(self) -> Dict[str, Any]:
         data = self.cache.status()
-        data.update({"online": self.online, "last_error": self.last_error})
+        if self.queue is not None:
+            data.update(self.queue.summary())
+        data.update({"configured": self.configured, "online": self.online, "last_error": self.last_error})
         return data
 
     def refresh_once(self) -> Dict[str, Any]:
@@ -336,8 +340,11 @@ class QuizSyncService:
             return self.status()
         with self._refresh_lock:
             try:
-                payload = self._client_factory(self.cfg).sync(self.cache.next_since)
+                client = self._client_factory(self.cfg)
+                payload = client.sync(self.cache.next_since)
                 self.cache.apply(payload)
+                if self.queue is not None:
+                    self.queue.flush(client, self.cache)
                 self.online = True
                 self.last_error = ""
             except QuizCloudError as exc:
@@ -346,6 +353,25 @@ class QuizSyncService:
             except Exception as exc:
                 self.online = False
                 self.last_error = f"Cloud quiz sync failed: {exc}"
+            return self.status()
+
+    def flush_queue(self) -> Dict[str, Any]:
+        if not self.configured:
+            return self.status()
+        with self._refresh_lock:
+            try:
+                client = self._client_factory(self.cfg)
+                flush_error = ""
+                if self.queue is not None:
+                    flush_error = str(self.queue.flush(client, self.cache).get("last_error") or "")
+                self.online = not flush_error
+                self.last_error = flush_error
+            except QuizCloudError as exc:
+                self.online = False
+                self.last_error = exc.message
+            except Exception as exc:
+                self.online = False
+                self.last_error = f"Cloud redeem failed: {exc}"
             return self.status()
 
     def start(self) -> None:
@@ -365,3 +391,223 @@ class QuizSyncService:
         while not self._stop.is_set():
             self.refresh_once()
             self._stop.wait(self.interval_s)
+
+
+class RedeemQueueConflict(Exception):
+    """A queued redeem cannot be added without risking a double redeem."""
+
+
+class RedeemQueue:
+    """Persist offline redeems until the cloud confirms them.
+
+    The raw code is kept only while an entry is pending. Done, rejected and
+    dismissed entries keep only the masked code.
+    """
+
+    TERMINAL = ("done", "rejected", "dismissed")
+
+    def __init__(self, path: Path, sync_token: str = "", now: Callable[[], float] = time.time):
+        self.path = Path(path)
+        self.sync_token = str(sync_token or "")
+        self._now = now
+        self._lock = threading.RLock()
+        self._flush_lock = threading.Lock()
+        self._items: list[Dict[str, Any]] = self._load()
+        self.last_error = ""
+
+    def _load(self) -> list[Dict[str, Any]]:
+        if not self.path.exists():
+            return []
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        items = raw.get("items") if isinstance(raw, dict) else raw
+        if not isinstance(items, list):
+            return []
+        cleaned = []
+        for item in items:
+            if not isinstance(item, dict) or not item.get("queue_id"):
+                continue
+            item = dict(item)
+            if item.get("status") in self.TERMINAL:
+                item.pop("code", None)
+            cleaned.append(item)
+        return cleaned
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        items = []
+        for item in self._items:
+            copy = dict(item)
+            if copy.get("status") in self.TERMINAL:
+                copy.pop("code", None)
+            items.append(copy)
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(json.dumps({"items": items}, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(self.path)
+
+    def _find_by_code(self, code: Any) -> Optional[Dict[str, Any]]:
+        fingerprint = claim_fingerprint(code, self.sync_token)
+        if not fingerprint:
+            return None
+        for item in self._items:
+            if item.get("code_key") == fingerprint:
+                return item
+        return None
+
+    def find_pending(self, code: Any) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            item = self._find_by_code(code)
+            if item and item.get("status") in ("pending", "sending"):
+                return dict(item)
+            return None
+
+    def has_pending_hour(self, hour: str) -> bool:
+        with self._lock:
+            return any(
+                item.get("status") in ("pending", "sending") and item.get("hour") == hour
+                for item in self._items
+            )
+
+    def enqueue(
+        self,
+        code: Any,
+        idempotency_key: str,
+        redeemed_at: str,
+        *,
+        hour: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        normalized = normalize_claim_code(code)
+        fingerprint = claim_fingerprint(normalized, self.sync_token)
+        if not fingerprint:
+            raise RedeemQueueConflict("Cloud sync is not configured, so the redeem cannot be queued.")
+        with self._lock:
+            existing = self._find_by_code(normalized)
+            if existing:
+                if existing.get("status") in ("pending", "sending") and existing.get("idempotency_key") == idempotency_key:
+                    return dict(existing)
+                raise RedeemQueueConflict("This claim code is already queued.")
+            item = {
+                "queue_id": uuid.uuid4().hex,
+                "code_key": fingerprint,
+                "code": normalized,
+                "code_masked": mask_claim_code(normalized),
+                "idempotency_key": idempotency_key,
+                "created_at": iso_from_ms(self._now() * 1000),
+                "redeemed_at": redeemed_at,
+                "hour": hour,
+                "status": "pending",
+                "attempts": 0,
+                "last_error": "",
+                "nickname": None,
+            }
+            self._items.append(item)
+            self._save()
+            return dict(item)
+
+    def public_items(self) -> list[Dict[str, Any]]:
+        with self._lock:
+            return [
+                {
+                    "queue_id": item.get("queue_id"),
+                    "code_masked": item.get("code_masked") or mask_claim_code(item.get("code", "")),
+                    "status": item.get("status"),
+                    "created_at": item.get("created_at"),
+                    "redeemed_at": item.get("redeemed_at"),
+                    "hour": item.get("hour"),
+                    "attempts": item.get("attempts", 0),
+                    "last_error": item.get("last_error", ""),
+                    "nickname": item.get("nickname"),
+                }
+                for item in sorted(self._items, key=lambda value: value.get("created_at") or "")
+            ]
+
+    def summary(self) -> Dict[str, int]:
+        with self._lock:
+            return {
+                "pending_redeems": sum(1 for item in self._items if item.get("status") in ("pending", "sending")),
+                "rejected_redeems": sum(1 for item in self._items if item.get("status") == "rejected"),
+            }
+
+    def _get(self, queue_id: str) -> Dict[str, Any]:
+        for item in self._items:
+            if item.get("queue_id") == queue_id:
+                return item
+        raise KeyError(queue_id)
+
+    def mark_done(self, queue_id: str, claim: Optional[Dict[str, Any]] = None) -> None:
+        with self._lock:
+            item = self._get(queue_id)
+            item["status"] = "done"
+            item["last_error"] = ""
+            if claim:
+                item["nickname"] = claim.get("nickname") or item.get("nickname")
+                item["hour"] = claim.get("hour") or item.get("hour")
+                item["redeemed_at"] = claim.get("redeemed_at") or item.get("redeemed_at")
+            item.pop("code", None)
+            self._save()
+
+    def mark_rejected(self, queue_id: str, reason: str) -> None:
+        with self._lock:
+            item = self._get(queue_id)
+            item["status"] = "rejected"
+            item["last_error"] = str(reason or "Cloud rejected the redeem.")
+            item.pop("code", None)
+            self._save()
+
+    def mark_attempt(self, queue_id: str, reason: str) -> None:
+        with self._lock:
+            item = self._get(queue_id)
+            item["attempts"] = int(item.get("attempts", 0)) + 1
+            item["last_error"] = str(reason or "Cloud unavailable.")
+            item["status"] = "pending"
+            self._save()
+
+    def dismiss(self, queue_id: str) -> None:
+        with self._lock:
+            item = self._get(queue_id)
+            if item.get("status") not in ("done", "rejected"):
+                raise RedeemQueueConflict("Only a done or rejected redeem can be dismissed.")
+            item["status"] = "dismissed"
+            item.pop("code", None)
+            self._save()
+
+    def flush(self, client: Any, cache: Optional[QuizSyncCache] = None) -> Dict[str, Any]:
+        with self._flush_lock:
+            self.last_error = ""
+            with self._lock:
+                pending = [dict(item) for item in self._items if item.get("status") == "pending"]
+            for item in pending:
+                queue_id = item.get("queue_id")
+                code = item.get("code")
+                if not code:
+                    self.mark_rejected(queue_id, "Queue entry is missing its claim code.")
+                    continue
+                try:
+                    result = client.redeem_claim(
+                        code,
+                        item.get("idempotency_key"),
+                        redeemed_at=item.get("redeemed_at"),
+                    )
+                except QuizCloudError as exc:
+                    body = exc.body or {}
+                    if exc.status == 409 and body.get("reason") == "already_redeemed" and body.get("same_idempotency_key"):
+                        self.mark_done(queue_id, body.get("claim") or {})
+                        if cache is not None:
+                            cache.mark_redeemed(code, (body.get("claim") or {}).get("redeemed_at") or item.get("redeemed_at") or "")
+                    elif exc.status in (400, 404, 409):
+                        self.mark_rejected(queue_id, exc.message)
+                    else:
+                        self.mark_attempt(queue_id, exc.message)
+                        self.last_error = exc.message
+                    continue
+                except Exception as exc:
+                    self.mark_attempt(queue_id, f"Cloud redeem failed: {exc}")
+                    self.last_error = f"Cloud redeem failed: {exc}"
+                    continue
+                self.mark_done(queue_id, result if isinstance(result, dict) else {})
+                if cache is not None:
+                    redeemed_at = (result or {}).get("redeemed_at") if isinstance(result, dict) else None
+                    cache.mark_redeemed(code, redeemed_at or item.get("redeemed_at") or "")
+            return {**self.summary(), "last_error": self.last_error}

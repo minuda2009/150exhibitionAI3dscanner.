@@ -170,11 +170,19 @@ class QuizCloudClient:
             token=self.operator_token,
         )
 
-    def redeem_claim(self, code: str, idempotency_key: str) -> Dict[str, Any]:
+    def redeem_claim(
+        self,
+        code: str,
+        idempotency_key: str,
+        redeemed_at: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        body: Dict[str, Any] = {"code": code, "idempotency_key": idempotency_key}
+        if redeemed_at:
+            body["redeemed_at"] = redeemed_at
         return self._request(
             "POST",
             "/api/quiz/v2/claim/redeem",
-            body={"code": code, "idempotency_key": idempotency_key},
+            body=body,
             token=self.operator_token,
         )
 

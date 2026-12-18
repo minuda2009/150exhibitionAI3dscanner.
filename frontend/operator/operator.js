@@ -28,6 +28,8 @@ let quizDrawBusy = false;
 let quizClaimBusy = false;
 let quizClaimPendingKey = null;
 let quizClaimPendingCode = "";
+let quizQueueBusy = false;
+let quizQueuedHours = new Set();
 let quizHourAutoValue = "";
 let quizServerOffsetMs = 0;
 
@@ -129,6 +131,92 @@ function formatCacheAge(seconds) {
   return value < 120 ? `${value} s old` : `${Math.round(value / 60)} min old`;
 }
 
+function renderQuizQueue(items) {
+  const list = $("quizQueueList");
+  list.replaceChildren();
+  const pending = items.filter((item) => item.status === "pending" || item.status === "sending");
+  $("btnQuizQueueFlush").disabled = quizQueueBusy || pending.length === 0;
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "quiz-queue-empty";
+    empty.textContent = "No queued redeems.";
+    list.appendChild(empty);
+    return;
+  }
+  items.forEach((item) => {
+    const row = document.createElement("div");
+    row.className = "quiz-queue-row";
+    const label = document.createElement("strong");
+    label.textContent = item.code_masked || "****";
+    const status = document.createElement("span");
+    const state = item.status === "done" ? "Done" : item.status === "rejected" ? "Rejected" : item.status === "dismissed" ? "Dismissed" : "Queued";
+    status.textContent = item.last_error && item.status === "rejected" ? `${state}: ${item.last_error}` : state;
+    status.className = item.status === "rejected" ? "bad" : item.status === "done" ? "ok" : "";
+    row.append(label, status);
+    if (item.status === "done" || item.status === "rejected") {
+      const dismiss = document.createElement("button");
+      dismiss.className = "btn btn-quiet btn-sm";
+      dismiss.textContent = "Dismiss";
+      dismiss.onclick = () => dismissQueuedRedeem(item.queue_id);
+      row.appendChild(dismiss);
+    } else {
+      row.appendChild(document.createElement("span"));
+    }
+    list.appendChild(row);
+  });
+}
+
+async function refreshQuizQueue() {
+  try {
+    const data = await api("/api/quiz/claim/queue");
+    const items = data.items || [];
+    quizQueuedHours = new Set(
+      items
+        .filter((item) => (item.status === "pending" || item.status === "sending") && item.hour)
+        .map((item) => item.hour),
+    );
+    renderQuizQueue(items);
+    renderQuizDraw();
+  } catch (err) {
+    const list = $("quizQueueList");
+    list.replaceChildren();
+    const empty = document.createElement("div");
+    empty.className = "quiz-queue-empty bad";
+    empty.textContent = `Queue unavailable: ${err.message}`;
+    list.appendChild(empty);
+  }
+}
+
+async function flushQuizQueue() {
+  quizQueueBusy = true;
+  renderQuizQueue([]);
+  try {
+    const result = await api("/api/quiz/claim/queue/flush", { method: "POST" });
+    appendLog(
+      result.pending_redeems
+        ? `Queued redeems still waiting: ${result.pending_redeems}.`
+        : "Queued redeems sent.",
+      result.rejected_redeems ? "warn" : "info",
+    );
+    await refreshQuizQueue();
+    await refreshQuizCloud();
+  } catch (err) {
+    appendLog(`Queued redeem retry failed: ${err.message}`, "error");
+  } finally {
+    quizQueueBusy = false;
+    refreshQuizQueue();
+  }
+}
+
+async function dismissQueuedRedeem(queueId) {
+  try {
+    await api(`/api/quiz/claim/queue/${encodeURIComponent(queueId)}/dismiss`, { method: "POST" });
+    await refreshQuizQueue();
+  } catch (err) {
+    appendLog(`Could not dismiss queued redeem: ${err.message}`, "error");
+  }
+}
+
 async function refreshQuizSync() {
   const el = $("quizSyncStatus");
   try {
@@ -173,7 +261,8 @@ function renderQuizDraw() {
     !hasDraw ||
     draw.status !== "active" ||
     !claimWindowEnded(draw) ||
-    Boolean(draw.claim_redeemed_at);
+    Boolean(draw.claim_redeemed_at) ||
+    quizQueuedHours.has(draw.hour);
   $("btnQuizReplay").disabled = quizDrawBusy || !hasDraw;
   $("btnQuizVerify").disabled = quizClaimBusy || !quizCloudReady;
   $("btnQuizRedeem").disabled = quizClaimBusy || !quizCloudReady;
@@ -447,6 +536,12 @@ async function redeemQuizClaim() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code, idempotency_key: quizClaimPendingKey }),
     });
+    if (result.queued) {
+      setClaimResult("Queued: cloud offline. It will be sent when the cloud is back.", "");
+      appendLog("Redeem queued until the cloud is back.", "warn");
+      await refreshQuizQueue();
+      return;
+    }
     setClaimResult(
       `Redeemed: ${result.nickname} · ${result.score} points · ${formatHourRange(result.hour)}.`,
       "ok",
@@ -456,6 +551,7 @@ async function redeemQuizClaim() {
     quizClaimPendingCode = "";
     $("quizClaimCode").value = "";
     refreshQuizCloud();
+    refreshQuizQueue();
   } catch (err) {
     setClaimResult(err.message, "bad");
     appendLog(`Claim redeem failed: ${err.message}`, "error");
@@ -1058,6 +1154,7 @@ function wireEvents() {
   $("btnQuizReplay").onclick = replayQuizDraw;
   $("btnQuizVerify").onclick = verifyQuizClaim;
   $("btnQuizRedeem").onclick = redeemQuizClaim;
+  $("btnQuizQueueFlush").onclick = flushQuizQueue;
   $("quizClaimCode").addEventListener("keydown", (event) => {
     if (event.key === "Enter") redeemQuizClaim();
   });
@@ -1094,9 +1191,11 @@ document.addEventListener("DOMContentLoaded", () => {
   refreshResults();
   refreshQuizCloud();
   refreshQuizSync();
+  refreshQuizQueue();
   setInterval(refreshHealth, 5000);
   setInterval(refreshCalibration, 5000);
   setInterval(refreshTurntable, 5000);
   setInterval(refreshQuizCloud, 20000);
   setInterval(refreshQuizSync, 20000);
+  setInterval(refreshQuizQueue, 20000);
 });

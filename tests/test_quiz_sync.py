@@ -12,6 +12,8 @@ from backend.quiz_cloud import QuizCloudError
 from backend.quiz_sync import (
     QuizSyncCache,
     QuizSyncService,
+    RedeemQueue,
+    RedeemQueueConflict,
     claim_fingerprint,
     normalize_claim_code,
 )
@@ -216,3 +218,103 @@ def test_offline_verify_decision_states(tmp_path: Path) -> None:
     result = revoked.verify(CODE, now_ms=_ms("2026-12-15T04:36:00.000Z"))
     assert result["reason"] == "redrawn"
     assert result["decision"] == "Do not give the print slot yet."
+
+
+def _queue(tmp_path: Path) -> RedeemQueue:
+    return RedeemQueue(
+        tmp_path / "quiz_redeem_queue.json",
+        TOKEN,
+        now=lambda: _ms("2026-12-15T04:35:00.000Z") / 1000,
+    )
+
+
+class FakeRedeemClient:
+    def __init__(self, result=None, error=None):
+        self.result = result or {
+            "ok": True,
+            "nickname": "Asha",
+            "score": 8,
+            "hour": "2026-12-15T09",
+            "redeemed_at": "2026-12-15T04:35:00.000Z",
+        }
+        self.error = error
+        self.calls = []
+
+    def redeem_claim(self, code, key, redeemed_at=None):
+        self.calls.append((code, key, redeemed_at))
+        if self.error:
+            raise self.error
+        return self.result
+
+
+def test_queue_dedupes_same_code_and_key(tmp_path: Path) -> None:
+    queue = _queue(tmp_path)
+    first = queue.enqueue(CODE, "queue-key-1", "2026-12-15T04:35:00.000Z", hour="2026-12-15T09")
+    again = queue.enqueue(CODE, "queue-key-1", "2026-12-15T04:35:00.000Z", hour="2026-12-15T09")
+    assert first["queue_id"] == again["queue_id"]
+    with pytest.raises(RedeemQueueConflict):
+        queue.enqueue(CODE, "queue-key-2", "2026-12-15T04:35:00.000Z", hour="2026-12-15T09")
+
+
+def test_queue_done_and_dismissed_keep_only_masked_code(tmp_path: Path) -> None:
+    queue = _queue(tmp_path)
+    item = queue.enqueue(CODE, "queue-key-1", "2026-12-15T04:35:00.000Z", hour="2026-12-15T09")
+    queue.flush(FakeRedeemClient())
+    raw = (tmp_path / "quiz_redeem_queue.json").read_text(encoding="utf-8")
+    assert "ABCD1234" not in raw
+    assert CODE not in raw
+    assert "****-1234" in raw
+
+    rejected = queue.enqueue("WXYZ-9876", "queue-key-2", "2026-12-15T04:35:00.000Z", hour="2026-12-15T09")
+    queue.mark_rejected(rejected["queue_id"], "Claim code not found.")
+    queue.dismiss(rejected["queue_id"])
+    raw = (tmp_path / "quiz_redeem_queue.json").read_text(encoding="utf-8")
+    assert "WXYZ9876" not in raw
+    assert "WXYZ-9876" not in raw
+    assert "****-9876" in raw
+
+
+def test_flush_retries_with_same_key_and_redeemed_at(tmp_path: Path) -> None:
+    queue = _queue(tmp_path)
+    item = queue.enqueue(CODE, "queue-key-1", "2026-12-15T04:35:00.000Z", hour="2026-12-15T09")
+    fake = FakeRedeemClient()
+    queue.flush(fake)
+    assert fake.calls == [("ABCD1234", "queue-key-1", "2026-12-15T04:35:00.000Z")]
+    assert queue.public_items()[0]["status"] == "done"
+    assert queue.public_items()[0]["queue_id"] == item["queue_id"]
+
+
+def test_flush_409_already_redeemed_with_same_key_counts_as_done(tmp_path: Path) -> None:
+    queue = _queue(tmp_path)
+    queue.enqueue(CODE, "queue-key-1", "2026-12-15T04:35:00.000Z", hour="2026-12-15T09")
+    fake = FakeRedeemClient(
+        error=QuizCloudError(
+            "Claim code cannot be redeemed.",
+            409,
+            {
+                "reason": "already_redeemed",
+                "same_idempotency_key": True,
+                "claim": {"nickname": "Asha", "hour": "2026-12-15T09", "redeemed_at": "2026-12-15T04:35:00.000Z"},
+            },
+        )
+    )
+    queue.flush(fake)
+    assert queue.public_items()[0]["status"] == "done"
+    assert queue.summary()["rejected_redeems"] == 0
+
+
+def test_flush_409_already_redeemed_with_other_key_is_rejected(tmp_path: Path) -> None:
+    queue = _queue(tmp_path)
+    queue.enqueue(CODE, "queue-key-1", "2026-12-15T04:35:00.000Z", hour="2026-12-15T09")
+    fake = FakeRedeemClient(
+        error=QuizCloudError(
+            "Claim code cannot be redeemed.",
+            409,
+            {"reason": "already_redeemed", "same_idempotency_key": False},
+        )
+    )
+    queue.flush(fake)
+    item = queue.public_items()[0]
+    assert item["status"] == "rejected"
+    assert item["last_error"] == "Claim code cannot be redeemed."
+    assert queue.summary()["rejected_redeems"] == 1

@@ -675,6 +675,30 @@ export async function handleClaimRedeem(
   const hash = claimCodeHash(input.code, deps.config.claimHashPepper);
   const existing = await deps.store.getClaim(hash);
   if (!existing) return fail(404, "Claim code not found.", { reason: "missing" });
+  if (existing.redeemed_at) {
+    const sameKey = existing.idempotency_key === input.idempotencyKey;
+    if (sameKey) {
+      return ok({
+        ok: true,
+        claim_id: existing.claim_id,
+        nickname: existing.nickname,
+        score: existing.score,
+        hour: existing.hour,
+        redeemed_at: existing.redeemed_at,
+      });
+    }
+    return fail(409, "Claim code cannot be redeemed.", {
+      reason: "already_redeemed",
+      same_idempotency_key: false,
+      claim: {
+        nickname: existing.nickname,
+        score: existing.score,
+        hour: existing.hour,
+        redeemed_at: existing.redeemed_at,
+        redeemed_by: existing.redeemed_by,
+      },
+    });
+  }
 
   const windowEnd = Date.parse(existing.expires_at);
   const toleranceMs = 2 * 60_000;

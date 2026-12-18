@@ -276,7 +276,7 @@ def test_claim_proxy_reuses_client_idempotency_key(tmp_path: Path, monkeypatch) 
         def verify_claim(self, code):
             return {"valid": True, "nickname": "Asha", "code": code}
 
-        def redeem_claim(self, code, idempotency_key):
+        def redeem_claim(self, code, idempotency_key, redeemed_at=None):
             seen.append((code, idempotency_key))
             return {"ok": True, "claim_id": "c1"}
 
@@ -334,7 +334,7 @@ def test_redeem_marks_cached_draw_and_leaderboard_proxy(tmp_path: Path, monkeypa
         def leaderboard(self, hour=None):
             return {"hour": hour, "rows": [{"nickname": "Asha", "score": 8}]}
 
-        def redeem_claim(self, code, idempotency_key):
+        def redeem_claim(self, code, idempotency_key, redeemed_at=None):
             return {
                 "ok": True,
                 "hour": "2026-12-15T09",
@@ -414,3 +414,107 @@ def test_verify_trusts_cloud_when_it_answers(tmp_path: Path, monkeypatch) -> Non
     with TestClient(app) as client:
         body = client.post("/api/quiz/cloud/claim/verify", json={"code": "ABCD-1234"}).json()
     assert body == {"valid": False, "reason": "not_found"}
+
+
+def test_redeem_queues_when_cloud_offline_then_flushes_and_blocks_redraw(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    token = "sync-" + "s" * 60
+    monkeypatch.setenv("QUIZ_SYNC_TOKEN", token)
+    config_path = _write_config(tmp_path)
+    (tmp_path / "config.local.json").write_text(
+        json.dumps({"quiz": {"public_url": "https://quiz.example.com", "sync_token": token}}),
+        encoding="utf-8",
+    )
+    cfg = load_config(config_path)
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    expires = (now + timedelta(minutes=10)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    cache_path = Path(cfg["paths"]["data_dir"]) / "quiz_sync_cache.json"
+    cache = server.QuizSyncCache(cache_path, token)
+    cache.apply(
+        {
+            "server_time": now_iso,
+            "next_since": now_iso,
+            "draws": [],
+            "claims": [
+                {
+                    "claim_id": "c1",
+                    "nickname": "Asha",
+                    "score": 8,
+                    "hour": "2026-12-15T09",
+                    "issued_at": now_iso,
+                    "drawn_at": now_iso,
+                    "expires_at": expires,
+                    "redeemed_at": None,
+                    "redeemed_by": None,
+                    "revoked_at": None,
+                    "claim_fingerprint": claim_fingerprint("ABCD-1234", token),
+                }
+            ],
+            "redemptions": [],
+        }
+    )
+
+    class FlakyCloud:
+        offline = True
+        calls = []
+
+        def sync(self, since=None):
+            return {"server_time": now_iso, "next_since": now_iso, "draws": [], "claims": [], "redemptions": []}
+
+        def redeem_claim(self, code, key, redeemed_at=None):
+            self.calls.append((code, key, redeemed_at))
+            if self.offline:
+                raise QuizCloudError("Cloud quiz is offline.", 0)
+            return {"ok": True, "nickname": "Asha", "score": 8, "hour": "2026-12-15T09", "redeemed_at": now_iso}
+
+    cloud = FlakyCloud()
+    app = _fake_app(tmp_path, monkeypatch, cloud)
+    with TestClient(app) as client:
+        queued = client.post(
+            "/api/quiz/cloud/claim/redeem",
+            json={"code": "ABCD-1234", "idempotency_key": "queue-endpoint-1"},
+        )
+        assert queued.status_code == 202
+        assert queued.json()["queued"] is True
+
+        queue = client.get("/api/quiz/claim/queue").json()
+        assert queue["pending_redeems"] == 1
+        assert "ABCD" not in str(queue)
+
+        redraw = client.post("/api/quiz/cloud/draw/redraw", json={"hour": "2026-12-15T09"})
+        assert redraw.status_code == 409
+        assert "queued" in redraw.json()["detail"]
+
+        cloud.offline = False
+        flushed = client.post("/api/quiz/claim/queue/flush")
+        assert flushed.status_code == 200
+        assert flushed.json()["pending_redeems"] == 0
+        assert flushed.json()["items"][0]["status"] == "done"
+
+    raw = (Path(cfg["paths"]["data_dir"]) / "quiz_redeem_queue.json").read_text(encoding="utf-8")
+    assert "ABCD1234" not in raw
+    assert "ABCD-1234" not in raw
+    assert "****-1234" in raw
+    assert cloud.calls[0][1] == "queue-endpoint-1"
+
+
+def test_cloud_client_sends_offline_redeemed_at() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    client = QuizCloudClient(
+        "https://quiz.example.com",
+        "operator-token",
+        transport=httpx.MockTransport(handler),
+    )
+    client.redeem_claim("ABCD-1234", "idem-1", redeemed_at="2026-12-15T04:35:00.000Z")
+    assert json.loads(seen[0].content) == {
+        "code": "ABCD-1234",
+        "idempotency_key": "idem-1",
+        "redeemed_at": "2026-12-15T04:35:00.000Z",
+    }

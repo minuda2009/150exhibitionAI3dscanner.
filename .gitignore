@@ -17,3 +17,4 @@ quiz-web/.env.local
 data/quiz_cloud_cache.json
 data/quiz_sync_cache.json
 data/quiz_redeem_queue.json
+data/*.tmp

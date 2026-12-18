@@ -414,6 +414,25 @@ describe("claims", () => {
     expect(after.body.redeemed).toBe(true);
   });
 
+  test("same idempotency key still succeeds after the claim window", async () => {
+    const winner = await submitScore("device-aaaaaaaa", "Champ", 8);
+    now = AFTER_DRAW;
+    await draw();
+    const code = await claimCodeFor(entryToken(winner));
+    expectStatus(
+      await handleClaimRedeem(deps, { authorization: auth(), code, idempotencyKey: "retry-after-window" }),
+      200,
+    );
+    now = new Date("2026-12-15T06:00:00.000Z");
+    const retry = await handleClaimRedeem(deps, {
+      authorization: auth(),
+      code,
+      idempotencyKey: "retry-after-window",
+    });
+    expectStatus(retry, 200);
+    expect(retry.body.redeemed_at).toBe("2026-12-15T04:30:00.000Z");
+  });
+
   test("rejects claim calls without the operator token", async () => {
     const verify = await handleClaimVerify(deps, { authorization: "Bearer wrong", code: "ABCD-EFGH" });
     expectStatus(verify, 401);
