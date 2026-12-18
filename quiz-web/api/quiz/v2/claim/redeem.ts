@@ -10,6 +10,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       authorization: getHeader(req, "authorization"),
       code: body.code,
       idempotencyKey: body.idempotency_key,
+      redeemedAt: body.redeemed_at,
       actor: typeof body.actor === "string" ? body.actor : "operator",
     }),
   );

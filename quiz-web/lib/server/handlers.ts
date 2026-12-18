@@ -14,7 +14,7 @@ import { QUESTION_BY_ID, QUESTIONS, QUESTION_COUNT, QUESTION_MIX, pickRound, pub
 import { randomNonce, signRoundToken, verifyRoundToken } from "../token";
 import type { QuizEntry } from "../types";
 import { requireBearer } from "./auth";
-import { claimCodeHash, deriveClaimCode } from "./claimCode";
+import { claimCodeHash, claimFingerprint, deriveClaimCode } from "./claimCode";
 import type { ServerConfig } from "./config";
 import type {
   ClaimRecord,
@@ -652,6 +652,7 @@ export async function handleClaimRedeem(
     authorization: string | undefined;
     code: unknown;
     idempotencyKey: unknown;
+    redeemedAt?: unknown;
     actor?: string;
   },
 ): Promise<ApiResult> {
@@ -665,9 +666,24 @@ export async function handleClaimRedeem(
     return fail(400, "A valid idempotency_key is required.");
   }
   const now = deps.config.now();
+  let redeemedAt = now;
+  if (input.redeemedAt !== undefined && input.redeemedAt !== null && input.redeemedAt !== "") {
+    if (typeof input.redeemedAt !== "string") return fail(400, "A valid redeemed_at is required.");
+    redeemedAt = new Date(input.redeemedAt);
+    if (!Number.isFinite(redeemedAt.getTime())) return fail(400, "A valid redeemed_at is required.");
+  }
   const hash = claimCodeHash(input.code, deps.config.claimHashPepper);
   const existing = await deps.store.getClaim(hash);
   if (!existing) return fail(404, "Claim code not found.", { reason: "missing" });
+
+  const windowEnd = Date.parse(existing.expires_at);
+  const toleranceMs = 2 * 60_000;
+  if (
+    Number.isFinite(windowEnd) &&
+    (redeemedAt.getTime() < Date.parse(existing.issued_at) || redeemedAt.getTime() > windowEnd + toleranceMs)
+  ) {
+    return fail(409, "The claim window has ended.", { reason: "expired" });
+  }
 
   const lockKey = `lock:draw:${existing.hour}`;
   if (!(await deps.store.acquireLock(lockKey, 30))) {
@@ -677,7 +693,7 @@ export async function handleClaimRedeem(
     const result = await deps.store.redeemClaim(
       hash,
       {
-        at: now.toISOString(),
+        at: redeemedAt.toISOString(),
         by: input.actor || "operator",
         idempotencyKey: input.idempotencyKey,
       },
@@ -687,6 +703,9 @@ export async function handleClaimRedeem(
       const status = result.reason === "missing" ? 404 : 409;
       return fail(status, result.reason === "missing" ? "Claim code not found." : "Claim code cannot be redeemed.", {
         reason: result.reason,
+        same_idempotency_key: Boolean(
+          result.claim?.idempotency_key && result.claim.idempotency_key === input.idempotencyKey,
+        ),
         claim: result.claim
           ? {
               nickname: result.claim.nickname,
@@ -726,11 +745,18 @@ export async function handleSync(
     deps.store.listClaimsSince(from),
     deps.store.listRedemptionsSince(from),
   ]);
+  const withFingerprint = (claim: ClaimRecord): ClaimRecord & { claim_fingerprint: string } => ({
+    ...claim,
+    claim_fingerprint: claimFingerprint(
+      deriveClaimCode(claim.draw_id, claim.entry_id, deps.config.claimSecret),
+      deps.config.syncToken,
+    ),
+  });
   return ok({
     server_time: now.toISOString(),
     next_since: now.toISOString(),
     draws,
-    claims,
-    redemptions,
+    claims: claims.map(withFingerprint),
+    redemptions: redemptions.map(withFingerprint),
   });
 }

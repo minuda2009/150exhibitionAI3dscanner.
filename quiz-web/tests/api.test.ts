@@ -419,6 +419,31 @@ describe("claims", () => {
     expectStatus(verify, 401);
   });
 
+  test.each([
+    { label: "inside the window", key: "offline-inside", at: "2026-12-15T04:35:00.000Z", status: 200 },
+    { label: "outside the window but inside tolerance", key: "offline-tolerance", at: "2026-12-15T04:41:00.000Z", status: 200 },
+    { label: "outside the tolerance", key: "offline-late", at: "2026-12-15T04:43:00.000Z", status: 409 },
+  ])("accepts offline redeemed_at $label", async ({ at, status, key }) => {
+    const winner = await submitScore("device-aaaaaaaa", "Offline", 8);
+    now = AFTER_DRAW;
+    await draw();
+    const code = await claimCodeFor(entryToken(winner));
+
+    now = new Date("2026-12-15T05:00:00.000Z");
+    const result = await handleClaimRedeem(deps, {
+      authorization: auth(),
+      code,
+      idempotencyKey: key,
+      redeemedAt: at,
+    });
+    expectStatus(result, status);
+    if (status === 200) {
+      expect(result.body.redeemed_at).toBe(at);
+    } else {
+      expect(result.body.reason).toBe("expired");
+    }
+  });
+
   test("double redeem in parallel allows only one redemption", async () => {
     const winner = await submitScore("device-aaaaaaaa", "Champ", 8);
     now = AFTER_DRAW;
@@ -545,6 +570,35 @@ describe("rate limits and sync", () => {
     expectStatus(await status(token), 429);
   });
 
+  test("sync returns claims updated after next_since", async () => {
+    const winner = await submitScore("device-aaaaaaaa", "Champ", 8);
+    now = AFTER_DRAW;
+    await draw();
+    const code = await claimCodeFor(entryToken(winner));
+
+    const first = await handleSync(deps, { authorization: `Bearer ${baseConfig.syncToken}`, since: 0 });
+    expectStatus(first, 200);
+    const since = first.body.next_since as string;
+
+    now = new Date("2026-12-15T04:35:00.000Z");
+    expectStatus(
+      await handleClaimRedeem(deps, {
+        authorization: auth(),
+        code,
+        idempotencyKey: "sync-update-1",
+      }),
+      200,
+    );
+
+    const second = await handleSync(deps, { authorization: `Bearer ${baseConfig.syncToken}`, since });
+    expectStatus(second, 200);
+    const claims = second.body.claims as Array<Record<string, unknown>>;
+    const updated = claims.find((claim) => claim.hour === HOUR);
+    expect(updated?.redeemed_at).toBe("2026-12-15T04:35:00.000Z");
+    expect(typeof updated?.claim_fingerprint).toBe("string");
+    expect(String(updated?.claim_fingerprint)).toMatch(/^[0-9a-f]{64}$/);
+  });
+
   test("sync returns draws, claims and redemptions with the sync token", async () => {
     const winner = await submitScore("device-aaaaaaaa", "Champ", 8);
     now = AFTER_DRAW;
@@ -557,6 +611,8 @@ describe("rate limits and sync", () => {
     expect((sync.body.claims as unknown[]).length).toBe(1);
     expect((sync.body.redemptions as unknown[]).length).toBe(1);
     expect(JSON.stringify(sync.body)).not.toContain(code);
+    const syncedClaim = (sync.body.claims as Array<Record<string, unknown>>)[0];
+    expect(typeof syncedClaim.claim_fingerprint).toBe("string");
     expectStatus(await handleSync(deps, { authorization: "Bearer wrong", since: 0 }), 401);
   });
 });

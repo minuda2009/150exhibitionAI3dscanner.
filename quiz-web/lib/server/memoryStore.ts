@@ -211,6 +211,7 @@ export class MemoryQuizStore implements QuizStore {
     claim.redeemed_by = redemption.by;
     claim.idempotency_key = redemption.idempotencyKey;
     this.claims.set(codeHash, claim);
+    this.claimIndex.set(codeHash, Date.parse(redemption.at));
     this.redemptionIndex.set(codeHash, Date.parse(redemption.at));
     return { ok: true, claim: clone(claim) };
   }
@@ -220,6 +221,7 @@ export class MemoryQuizStore implements QuizStore {
     if (claim) {
       claim.revoked_at = at;
       this.claims.set(codeHash, claim);
+      this.claimIndex.set(codeHash, Date.parse(at));
     }
   }
 

@@ -281,9 +281,11 @@ export class UpstashQuizStore implements QuizStore {
       redis.call('SET', KEYS[1], encoded, 'KEEPTTL')
       redis.call('ZADD', KEYS[2], ARGV[4], ARGV[5])
       redis.call('EXPIRE', KEYS[2], ARGV[6])
+      redis.call('ZADD', KEYS[3], ARGV[4], ARGV[5])
+      redis.call('EXPIRE', KEYS[3], ARGV[6])
       return {1, encoded}
       `,
-      [this.K.claim(codeHash), this.K.redemptionIndex],
+      [this.K.claim(codeHash), this.K.redemptionIndex, this.K.claimIndex],
       [
         redemption.idempotencyKey,
         redemption.at,
@@ -310,10 +312,11 @@ export class UpstashQuizStore implements QuizStore {
       local claim = cjson.decode(raw)
       claim.revoked_at = ARGV[1]
       redis.call('SET', KEYS[1], cjson.encode(claim), 'KEEPTTL')
+      redis.call('ZADD', KEYS[2], ARGV[2], ARGV[3])
       return 1
       `,
-      [this.K.claim(codeHash)],
-      [at],
+      [this.K.claim(codeHash), this.K.claimIndex],
+      [at, String(Date.parse(at)), codeHash],
     );
   }
 
