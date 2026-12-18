@@ -173,3 +173,46 @@ def test_sync_failure_keeps_cache_and_records_error(tmp_path: Path) -> None:
     assert status["online"] is False
     assert "offline" in status["last_error"]
     assert cache.verify(CODE, now_ms=_ms("2026-12-15T04:35:00.000Z"))["valid"] is True
+
+
+def test_offline_verify_decision_states(tmp_path: Path) -> None:
+    cache = QuizSyncCache(tmp_path / "cache.json", TOKEN, now=lambda: _ms(SERVER_TIME) / 1000)
+    cache.apply(_payload(), received_at_ms=_ms(SERVER_TIME))
+    valid = cache.verify(CODE, now_ms=_ms("2026-12-15T04:35:00.000Z"))
+    assert valid["decision"] == "OK to give the print slot (offline check)"
+
+    redeemed = QuizSyncCache(tmp_path / "redeemed.json", TOKEN)
+    redeemed.apply(
+        _payload(
+            claims=[
+                {
+                    **_payload()["claims"][0],
+                    "redeemed_at": "2026-12-15T04:35:00.000Z",
+                    "redeemed_by": "operator",
+                }
+            ]
+        )
+    )
+    result = redeemed.verify(CODE, now_ms=_ms("2026-12-15T04:36:00.000Z"))
+    assert result["redeemed"] is True
+    assert result["decision"] == "Do not give the print slot yet."
+
+    expired = cache.verify(CODE, now_ms=_ms("2026-12-15T04:41:00.000Z"))
+    assert expired["expired"] is True
+    assert expired["decision"] == "Do not give the print slot yet."
+
+    revoked = QuizSyncCache(tmp_path / "revoked.json", TOKEN)
+    revoked.apply(
+        _payload(
+            claims=[
+                {
+                    **_payload()["claims"][0],
+                    "revoked_at": "2026-12-15T04:35:00.000Z",
+                }
+            ],
+            draws=[{**_payload()["draws"][0], "status": "redrawn", "redrawn_at": "2026-12-15T04:35:00.000Z"}],
+        )
+    )
+    result = revoked.verify(CODE, now_ms=_ms("2026-12-15T04:36:00.000Z"))
+    assert result["reason"] == "redrawn"
+    assert result["decision"] == "Do not give the print slot yet."

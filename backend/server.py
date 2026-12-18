@@ -1512,6 +1512,11 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
                 hub.mark_claim_redeemed(str(result.get("hour") or ""), result.get("redeemed_at"))
             return result
         except QuizCloudError as exc:
+            if exc.status == 0 or exc.status >= 500:
+                result = quiz_sync_cache.verify(code)
+                if result.get("valid") and result.get("redeemed"):
+                    hub.mark_claim_redeemed(str(result.get("hour") or ""), result.get("redeemed_at"))
+                return result
             return _cloud_error_response(exc)
 
     @app.post("/api/quiz/cloud/claim/redeem")

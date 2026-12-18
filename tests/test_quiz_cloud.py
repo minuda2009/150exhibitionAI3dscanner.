@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 import backend.server as server
 from backend.quiz_cloud import QuizCloudClient, QuizCloudError, cloud_settings, client_from_config
+from backend.quiz_sync import claim_fingerprint
 from backend.quiz_time import colombo_hour_key
 from scanner.common import load_config
 
@@ -356,3 +357,60 @@ def test_redeem_marks_cached_draw_and_leaderboard_proxy(tmp_path: Path, monkeypa
         )
         latest = client.get("/api/quiz/cloud/draw/latest").json()
         assert latest["draw"]["claim_redeemed_at"] == "2026-12-15T10:05:00.000Z"
+
+
+def test_verify_falls_back_to_cache_only_when_cloud_is_unreachable(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("QUIZ_SYNC_TOKEN", "sync-" + "s" * 60)
+    token = "sync-" + "s" * 60
+    cfg_path = _write_config(tmp_path)
+    cfg = load_config(cfg_path)
+    cache_path = Path(cfg["paths"]["data_dir"]) / "quiz_sync_cache.json"
+    cache = server.QuizSyncCache(cache_path, token)
+    cache.apply(
+        {
+            "server_time": "2026-12-15T04:30:00.000Z",
+            "next_since": "2026-12-15T04:30:00.000Z",
+            "draws": [],
+            "claims": [
+                {
+                    "claim_id": "c1",
+                    "nickname": "Asha",
+                    "score": 8,
+                    "hour": "2026-12-15T09",
+                    "issued_at": "2026-12-15T04:30:00.000Z",
+                    "drawn_at": "2026-12-15T04:30:00.000Z",
+                    "expires_at": "2026-12-15T04:40:00.000Z",
+                    "redeemed_at": None,
+                    "redeemed_by": None,
+                    "revoked_at": None,
+                    "claim_fingerprint": claim_fingerprint("ABCD-1234", token),
+                }
+            ],
+            "redemptions": [],
+        }
+    )
+
+    class OfflineCloud:
+        def verify_claim(self, code):
+            raise QuizCloudError("Cloud quiz is offline.", 0)
+
+    app = _fake_app(tmp_path, monkeypatch, OfflineCloud())
+    with TestClient(app) as client:
+        response = client.post("/api/quiz/cloud/claim/verify", json={"code": "ABCD-1234"})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["offline"] is True
+        assert body["valid"] is True
+        assert body["decision"] == "OK to give the print slot (offline check)"
+        assert "ABCD" not in response.text
+
+
+def test_verify_trusts_cloud_when_it_answers(tmp_path: Path, monkeypatch) -> None:
+    class OnlineCloud:
+        def verify_claim(self, code):
+            return {"valid": False, "reason": "not_found"}
+
+    app = _fake_app(tmp_path, monkeypatch, OnlineCloud())
+    with TestClient(app) as client:
+        body = client.post("/api/quiz/cloud/claim/verify", json={"code": "ABCD-1234"}).json()
+    assert body == {"valid": False, "reason": "not_found"}

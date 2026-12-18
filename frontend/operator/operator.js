@@ -111,6 +111,51 @@ function setClaimResult(message, kind = "") {
   el.className = `note quiz-claim-result ${kind}`;
 }
 
+function setClaimSource(message, kind = "") {
+  const el = $("quizClaimSource");
+  el.textContent = message;
+  el.className = `note quiz-claim-source ${kind}`;
+}
+
+function setClaimDecision(message, kind = "") {
+  const el = $("quizClaimDecision");
+  el.textContent = message;
+  el.className = `note quiz-claim-decision ${kind}`;
+}
+
+function formatCacheAge(seconds) {
+  if (!Number.isFinite(Number(seconds))) return "unknown age";
+  const value = Math.max(0, Math.round(Number(seconds)));
+  return value < 120 ? `${value} s old` : `${Math.round(value / 60)} min old`;
+}
+
+async function refreshQuizSync() {
+  const el = $("quizSyncStatus");
+  try {
+    const status = await api("/api/quiz/sync/status");
+    if (!status.configured) {
+      el.textContent = "Cloud sync: not configured.";
+      el.className = "note quiz-sync-status";
+      return;
+    }
+    const parts = [
+      status.online ? "Cloud sync: online" : "Cloud sync: offline",
+      status.cache_age_seconds === null || status.cache_age_seconds === undefined
+        ? "no cached sync yet"
+        : `cache ${formatCacheAge(status.cache_age_seconds)}`,
+    ];
+    if (status.clock_skew_warning) {
+      parts.push(`clock offset ${status.clock_offset_seconds}s — check the laptop clock`);
+    }
+    if (status.last_error) parts.push(status.last_error);
+    el.textContent = parts.join(" · ");
+    el.className = `note quiz-sync-status ${status.online ? "" : "bad"} ${status.clock_skew_warning ? "warn" : ""}`;
+  } catch (err) {
+    el.textContent = `Cloud sync status unavailable: ${err.message}`;
+    el.className = "note quiz-sync-status bad";
+  }
+}
+
 function claimWindowEnded(draw) {
   const ends = Date.parse(draw?.claim_window_ends_at || "");
   return Number.isFinite(ends) && ends <= quizServerNow();
@@ -345,6 +390,15 @@ async function verifyQuizClaim() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code }),
     });
+    if (result.offline) {
+      setClaimSource(`Offline check · ${formatCacheAge(result.cache_age_seconds)}`, "warn");
+      const decision = result.decision || "Do not give the print slot yet.";
+      setClaimDecision(decision, decision.startsWith("OK") ? "ok" : "bad");
+    } else {
+      setClaimSource("");
+      setClaimDecision("");
+    }
+
     if (result.valid) {
       const redeemed = result.redeemed ? ` · already redeemed ${formatColomboTime(result.redeemed_at)}` : "";
       setClaimResult(
@@ -353,9 +407,17 @@ async function verifyQuizClaim() {
       );
       appendLog(`Claim code valid for ${result.nickname}.`);
       if (result.redeemed) refreshQuizCloud();
+    } else if (result.reason === "not_in_cache_yet") {
+      setClaimResult("Not in the offline cache. It may be newer than the last sync. Retry when online.", "bad");
+      appendLog("Claim code checked offline: not in the cache yet.", "warn");
     } else {
-      const reason = result.reason === "revoked" ? "code revoked" : result.reason === "not_found" ? "code not found" : "code not valid";
-      setClaimResult(`Not valid: ${reason}.`, "bad");
+      const reasons = {
+        revoked: "code revoked",
+        redrawn: "draw was redrawn",
+        expired: "claim window ended",
+        not_found: "code not found",
+      };
+      setClaimResult(`Not valid: ${reasons[result.reason] || "code not valid"}.`, "bad");
       appendLog("Claim code checked: not valid.", "warn");
     }
   } catch (err) {
@@ -1031,8 +1093,10 @@ document.addEventListener("DOMContentLoaded", () => {
   refreshTurntable();
   refreshResults();
   refreshQuizCloud();
+  refreshQuizSync();
   setInterval(refreshHealth, 5000);
   setInterval(refreshCalibration, 5000);
   setInterval(refreshTurntable, 5000);
   setInterval(refreshQuizCloud, 20000);
+  setInterval(refreshQuizSync, 20000);
 });

@@ -395,6 +395,9 @@ input[type="file"]::file-selector-button {
   color: var(--text-2); font-weight: 650;
 }
 .quiz-cloud-hint.ready { color: #1a1203; background: var(--amber); border-color: var(--amber); }
+.quiz-sync-status { margin-top: 8px; color: var(--text-3); font-size: 12px; }
+.quiz-sync-status.warn { color: #ffb86b; }
+.quiz-sync-status.bad { color: #ff8e96; }
 .quiz-cloud-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(260px, 0.8fr); gap: 16px; margin-top: 16px; }
 .quiz-draw-panel, .quiz-claim-panel {
   background: var(--surface-2); border: 1px solid var(--line);
@@ -410,9 +413,14 @@ input[type="file"]::file-selector-button {
 .quiz-claim-panel h3 { margin-bottom: 12px; }
 .quiz-claim-panel .field { margin-bottom: 10px; }
 .quiz-claim-panel input { text-transform: uppercase; letter-spacing: 0.08em; font-weight: 700; }
+.quiz-claim-source { min-height: 1.4em; color: var(--text-3); font-size: 12px; font-weight: 700; }
+.quiz-claim-source.warn { color: #ffb86b; }
 .quiz-claim-result { min-height: 2.6em; }
 .quiz-claim-result.ok { color: var(--green); }
 .quiz-claim-result.bad { color: #ff8e96; }
+.quiz-claim-decision { min-height: 1.4em; font-weight: 700; }
+.quiz-claim-decision.ok { color: var(--green); }
+.quiz-claim-decision.bad { color: #ff8e96; }
 .quiz-error { min-height: 1.3em; color: #ff8e96; margin-top: 10px; }
 .quiz-audit { display: grid; gap: 6px; margin-top: 16px; }
 .quiz-audit-title { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
