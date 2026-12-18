@@ -610,3 +610,110 @@ def test_offline_sync_verify_queue_flush_then_redraw(tmp_path: Path, monkeypatch
         redraw = client.post("/api/quiz/cloud/draw/redraw", json={"hour": hour})
         assert redraw.status_code == 200
         assert redraw.json()["draw"]["winner_nickname"] == "Bimal"
+
+
+def test_redraw_blocked_for_pending_redeem_and_allowed_after_done_or_dismissed(tmp_path: Path, monkeypatch) -> None:
+    token = "sync-" + "s" * 60
+    monkeypatch.setenv("QUIZ_SYNC_TOKEN", token)
+    config_path = _write_config(tmp_path)
+    (tmp_path / "config.local.json").write_text(
+        json.dumps({"quiz": {"public_url": "https://quiz.example.com", "sync_token": token}}),
+        encoding="utf-8",
+    )
+    cfg = load_config(config_path)
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    expires = (now + timedelta(minutes=10)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    hour = colombo_hour_key(now - timedelta(hours=1))
+    cache = server.QuizSyncCache(Path(cfg["paths"]["data_dir"]) / "quiz_sync_cache.json", token)
+    cache.apply(
+        {
+            "server_time": now_iso,
+            "next_since": now_iso,
+            "draws": [],
+            "claims": [
+                {
+                    "claim_id": f"claim-{code}",
+                    "nickname": "Asha",
+                    "score": 8,
+                    "hour": hour,
+                    "issued_at": now_iso,
+                    "drawn_at": now_iso,
+                    "expires_at": expires,
+                    "redeemed_at": None,
+                    "redeemed_by": None,
+                    "revoked_at": None,
+                    "claim_fingerprint": claim_fingerprint(code, token),
+                }
+                for code in ("ABCD-1234", "WXYZ-9876")
+            ],
+            "redemptions": [],
+        },
+        received_at_ms=now.timestamp() * 1000,
+    )
+
+    class QueueCloud:
+        offline = True
+        reject = False
+
+        def sync(self, since=None):
+            return {"server_time": now_iso, "next_since": now_iso, "draws": [], "claims": [], "redemptions": []}
+
+        def redeem_claim(self, code, key, redeemed_at=None):
+            if self.offline:
+                raise QuizCloudError("Cloud quiz is offline.", 0)
+            if self.reject:
+                raise QuizCloudError("The claim window ended.", 409, {"reason": "expired"})
+            return {"ok": True, "nickname": "Asha", "score": 8, "hour": hour, "redeemed_at": now_iso}
+
+        def redraw(self, hour, reason=None):
+            return {
+                "state": "drawn",
+                "hour": hour,
+                "mode": "full_marks",
+                "entries_count": 1,
+                "winner_nickname": "Bimal",
+                "winner_score": 8,
+                "drawn_at": now_iso,
+                "claim_window_ends_at": expires,
+                "status": "active",
+                "entries": [{"nickname": "Bimal", "score": 8, "total": 8}],
+            }
+
+    cloud = QueueCloud()
+    app = _fake_app(tmp_path, monkeypatch, cloud)
+    refusal = "A redeem for this hour is queued. Send it before redrawing."
+    with TestClient(app) as client:
+        queued = client.post(
+            "/api/quiz/cloud/claim/redeem",
+            json={"code": "ABCD-1234", "idempotency_key": "redraw-done-key"},
+        )
+        assert queued.status_code == 202
+        blocked = client.post("/api/quiz/cloud/draw/redraw", json={"hour": hour})
+        assert blocked.status_code == 409
+        assert blocked.json()["detail"] == refusal
+
+        cloud.offline = False
+        done = client.post("/api/quiz/claim/queue/flush")
+        assert done.status_code == 200
+        assert done.json()["items"][0]["status"] == "done"
+        assert client.post("/api/quiz/cloud/draw/redraw", json={"hour": hour}).status_code == 200
+
+        cloud.offline = True
+        queued = client.post(
+            "/api/quiz/cloud/claim/redeem",
+            json={"code": "WXYZ-9876", "idempotency_key": "redraw-dismiss-key"},
+        )
+        assert queued.status_code == 202
+        blocked = client.post("/api/quiz/cloud/draw/redraw", json={"hour": hour})
+        assert blocked.status_code == 409
+        assert blocked.json()["detail"] == refusal
+
+        cloud.offline = False
+        cloud.reject = True
+        rejected = client.post("/api/quiz/claim/queue/flush")
+        assert rejected.status_code == 200
+        item = next(row for row in rejected.json()["items"] if row["status"] == "rejected")
+        dismissed = client.post(f"/api/quiz/claim/queue/{item['queue_id']}/dismiss")
+        assert dismissed.status_code == 200
+        assert client.post("/api/quiz/cloud/draw/redraw", json={"hour": hour}).status_code == 200
