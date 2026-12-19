@@ -15,15 +15,15 @@
  *
  * Example commands (once connected to Scanner3D Wi-Fi):
  *   curl http://192.168.4.1/ping
- *   curl "http://192.168.4.1/status?key=triscan-local-key"
- *   curl "http://192.168.4.1/goto?deg=90&key=triscan-local-key"
- *   curl "http://192.168.4.1/step?deg=2&seq=1&key=triscan-local-key"
- *   curl "http://192.168.4.1/config?hspr=57567.4124&key=triscan-local-key"
- *   curl "http://192.168.4.1/laser?id=1&on=1&key=triscan-local-key"
- *   curl "http://192.168.4.1/lights?on=1&key=triscan-local-key"
- *   curl "http://192.168.4.1/zero?key=triscan-local-key"
- *   curl "http://192.168.4.1/release?key=triscan-local-key"
- *   curl "http://192.168.4.1/all_off?key=triscan-local-key"
+ *   curl "http://192.168.4.1/status?key=<key>"
+ *   curl "http://192.168.4.1/goto?deg=90&key=<key>"
+ *   curl "http://192.168.4.1/step?deg=2&seq=1&key=<key>"
+ *   curl "http://192.168.4.1/config?hspr=57567.4124&key=<key>"
+ *   curl "http://192.168.4.1/laser?id=1&on=1&key=<key>"
+ *   curl "http://192.168.4.1/lights?on=1&key=<key>"
+ *   curl "http://192.168.4.1/zero?key=<key>"
+ *   curl "http://192.168.4.1/release?key=<key>"
+ *   curl "http://192.168.4.1/all_off?key=<key>"
  */
 
 #include <WiFi.h>
@@ -31,15 +31,27 @@
 #include <math.h>
 #include <esp_system.h>
 
+#if __has_include("../secrets.h")
+#include "../secrets.h"
+#else
+#error "Missing firmware/secrets.h. Copy firmware/secrets.example.h to firmware/secrets.h and fill in WIFI_PASSWORD and API_KEY."
+#endif
+
+constexpr bool is_change_me(const char* value, int index = 0) {
+  return index == 9 ? value[index] == '\0'
+                    : value[index] == "CHANGE_ME"[index] && is_change_me(value, index + 1);
+}
+static_assert(sizeof(WIFI_PASSWORD) - 1 >= 8, "WIFI_PASSWORD must be at least 8 characters (WPA2 minimum).");
+static_assert(sizeof(WIFI_PASSWORD) != sizeof("CHANGE_ME") || !is_change_me(WIFI_PASSWORD),
+              "WIFI_PASSWORD is still CHANGE_ME; set it in firmware/secrets.h.");
+
 // ============================================================================
 // Configuration constants (hardware fixed per project spec)
 // ============================================================================
-const char* AP_SSID = "Scanner3D";
-const char* AP_PASS = "scan12345";
-const char* API_KEY = "triscan-local-key"; // Must match hardware.api_secret in config.json
+const char* AP_SSID = WIFI_SSID;
 const int AP_CHANNEL = 1;
-// Allow up to 8 clients: 3 ESP32-CAMs + 1 laptop + 1-2 booth quiz devices.
-const int AP_MAX_CLIENTS = 8;
+// 5 clients: 3 cameras + laptop = 4, 1 spare. Visitors use mobile data for the quiz.
+const int AP_MAX_CLIENTS = 5;
 
 const unsigned long WATCHDOG_TIMEOUT_MS = 30000UL;
 
@@ -415,7 +427,7 @@ void setup() {
   WiFi.mode(WIFI_AP);
   WiFi.setSleep(false);
   WiFi.softAPConfig(AP_IP, AP_GATEWAY, AP_SUBNET);
-  bool apOk = WiFi.softAP(AP_SSID, AP_PASS, AP_CHANNEL, 0, AP_MAX_CLIENTS);
+  bool apOk = WiFi.softAP(AP_SSID, WIFI_PASSWORD, AP_CHANNEL, 1, AP_MAX_CLIENTS);
 
   // esp_random() is only truly random once the radio is running, so seed after softAP().
   bootId = esp_random();

@@ -43,3 +43,9 @@ cd quiz-web && npm test && npm run typecheck
 ```
 
 The Python tests cover the offline cache, clock correction, queue deduplication, retry keys, `redeemed_at`, redraw blocking, and the end-to-end sync -> verify -> queue -> flush -> redraw flow. The cloud tests cover the claim window and two-minute tolerance.
+
+## Day-of drills
+
+Run both drills on Preview only, with Preview's own Upstash database and tokens. Production is
+read-only on the day: health, leaderboard, and Colombo time. See
+[`quiz-day-of-drills.md`](quiz-day-of-drills.md).

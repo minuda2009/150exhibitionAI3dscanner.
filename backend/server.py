@@ -29,6 +29,7 @@ import re
 import shutil
 import threading
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -69,6 +70,7 @@ from scanner.common import (
     load_config,
     load_ply_points,
     manual_hspr_correction,
+    mask_secrets,
     resolve_project_path,
     save_calib,
     save_config,
@@ -448,13 +450,16 @@ class ScannerHub:
                 self._save_quiz_draw()
                 payload = {**payload, "draw": draw}
         elif event_type in ("log", "error"):
+            message = mask_secrets(str(payload.get("message", "")), self.cfg)
+            fix = mask_secrets(str(payload.get("fix", "")), self.cfg)
             entry = {
                 "time": datetime.now().strftime("%H:%M:%S"),
                 "type": event_type,
-                "message": payload.get("message", ""),
-                "fix": payload.get("fix", ""),
+                "message": message,
+                "fix": fix,
                 "level": payload.get("level", "error" if event_type == "error" else "info"),
             }
+            payload = {**payload, "message": message, "fix": fix}
             logs = self.state["logs"]
             logs.append(entry)
             if len(logs) > 120:
@@ -475,7 +480,10 @@ class ScannerHub:
             self.clients.discard(ws)
 
     def make_emitter(self) -> EventEmitter:
-        return EventEmitter(callback=self.emit)
+        return EventEmitter(
+            callback=self.emit,
+            redact=lambda text: mask_secrets(text, self.cfg),
+        )
 
     def start_background_job(self, name: str, target_fn: Any) -> None:
         with self.job_lock:
@@ -722,7 +730,6 @@ def _cache_existing_draw(hub: "ScannerHub", exc: QuizCloudError) -> None:
 
 
 def create_app(cfg: Dict[str, Any]) -> FastAPI:
-    app = FastAPI(title="TriScan 3D Scanner API")
     hub = ScannerHub(cfg)
     quiz_sync_cache = QuizSyncCache(
         data_file_path(cfg, "quiz_sync_cache.json"),
@@ -733,6 +740,41 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
         cloud_settings(cfg)["sync_token"],
     )
     quiz_sync = QuizSyncService(cfg, quiz_sync_cache, queue=redeem_queue, client_factory=client_from_config)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        hub.loop = asyncio.get_running_loop()
+        quiz_sync.start()
+
+        migrated = migrate_turntable_hspr(cfg)
+        if migrated:
+            hub.make_emitter().log(
+                "Turntable calibration is stale for camera(s) "
+                f"{', '.join(str(cid) for cid in migrated)}: captured with a different "
+                "turntable scale. Redo the turntable step."
+            )
+
+        def sync_turntable_scale() -> None:
+            if hub.state.get("demo_mode"):
+                return
+            try:
+                HardwareClient(cfg).configure_turntable(
+                    float(cfg["hardware"]["halfsteps_per_plate_rev"])
+                )
+            except Exception as exc:
+                hub.make_emitter().log(
+                    f"Turntable scale not sent to the controller at start-up: {exc}",
+                    level="warn",
+                )
+
+        threading.Thread(target=sync_turntable_scale, daemon=True).start()
+        try:
+            yield
+        finally:
+            quiz_sync.stop()
+            _safe_all_off(cfg, hub)
+
+    app = FastAPI(title="TriScan 3D Scanner API", lifespan=lifespan)
     _, scans_dir = ensure_runtime_dirs(cfg)
     _ensure_demo_sample_ply(resolve_project_path(cfg["paths"]["sample_ply"]))
 
@@ -824,39 +866,6 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
                     },
                 )
         return await call_next(request)
-
-    @app.on_event("startup")
-    async def on_startup() -> None:
-        hub.loop = asyncio.get_running_loop()
-        quiz_sync.start()
-
-        migrated = migrate_turntable_hspr(cfg)
-        if migrated:
-            hub.make_emitter().log(
-                "Turntable calibration is stale for camera(s) "
-                f"{', '.join(str(cid) for cid in migrated)}: captured with a different "
-                "turntable scale. Redo the turntable step."
-            )
-
-        def sync_turntable_scale() -> None:
-            if hub.state.get("demo_mode"):
-                return
-            try:
-                HardwareClient(cfg).configure_turntable(
-                    float(cfg["hardware"]["halfsteps_per_plate_rev"])
-                )
-            except Exception as exc:
-                hub.make_emitter().log(
-                    f"Turntable scale not sent to the controller at start-up: {exc}",
-                    level="warn",
-                )
-
-        threading.Thread(target=sync_turntable_scale, daemon=True).start()
-
-    @app.on_event("shutdown")
-    async def on_shutdown() -> None:
-        quiz_sync.stop()
-        _safe_all_off(cfg, hub)
 
     # -------------------------------------------------------------------------
     # WebSocket live event stream

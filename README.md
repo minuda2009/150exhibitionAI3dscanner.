@@ -34,12 +34,14 @@ TriScan is a benchtop 3D scanner built around a **clear 250 mm acrylic turntable
 
 1. Install **ESP32 by Espressif Systems** in Arduino IDE Boards Manager.
 2. Flash **`firmware/controller/controller.ino`** to the **ESP32-WROOM-32** (`Board: ESP32 Dev Module`).
-   - It creates Wi-Fi AP **`Scanner3D`** (password **`scan12345`**) at **`192.168.4.1`**.
-   - Hardware control commands require `?key=<secret>` matching `hardware.api_secret` in `config.json` (default `"triscan-local-key"`), and a built-in **30 s safety watchdog** automatically switches all lasers and LEDs OFF and releases the motor if no command arrives for 30 s.
+   - It creates a **hidden** Wi-Fi AP **`Scanner3D`** at **`192.168.4.1`**, limited to **5 clients**: 3 cameras + laptop = 4, 1 spare. Visitors use mobile data for the quiz, not this AP.
+   - Copy `firmware/secrets.example.h` to `firmware/secrets.h` and set `WIFI_PASSWORD` (at least 8 characters) and `API_KEY`. The build stops with a clear error if `firmware/secrets.h` is missing or the password is too short/placeholder. Never commit `firmware/secrets.h`.
+   - Hardware control commands require `?key=<secret>` matching `hardware.api_secret` in `config.local.json`, and a built-in **30 s safety watchdog** automatically switches all lasers and LEDs OFF and releases the motor if no command arrives for 30 s.
    - The laptop sends the measured turntable scale with `/config?hspr=...` at start-up and before each scan. Re-flash this sketch after updating the software: `/config` is refused while the motor coils are energised or a move is running, so the backend releases the motor first and then re-zeroes the plate.
    - If your 5V relay board is active-low, change `LIGHTS_ACTIVE_LEVEL = LOW;` near the top of `controller.ino`.
 3. Flash **`firmware/camera/camera.ino`** three times to the three **ESP32-CAM (AI-Thinker)** boards:
    - Before each upload, edit `#define CAM_ID 1`, then `2`, then `3`.
+   - Copy `firmware/secrets.example.h` to `firmware/secrets.h` once, with the same `WIFI_PASSWORD` and `API_KEY` as the controller. Never commit it.
    - Select `Board: AI Thinker ESP32-CAM`, enable `PSRAM: Enabled`.
    - Connect `GPIO 0` to `GND` while uploading, then remove the jumper and press Reset.
 
@@ -49,8 +51,10 @@ TriScan is a benchtop 3D scanner built around a **clear 250 mm acrylic turntable
 
 The scanner's `Scanner3D` Wi-Fi has **no internet**. Your laptop uses two connections at the same time:
 
-1. **Wi-Fi (`Scanner3D`) -> Hardware & Visitor Quiz phones:**
-   - Connect Windows Wi-Fi to **`Scanner3D`** (password `scan12345`).
+1. **Wi-Fi (`Scanner3D`) -> Hardware only:**
+   - Windows does not list hidden networks by default. Open **Settings -> Network & internet -> Wi-Fi -> Manage known networks -> Add a network**, or choose **Hidden network**.
+   - Enter SSID **`Scanner3D`**, security **WPA2-Personal**, and the password from `hardware.wifi_password` in `config.local.json`.
+   - Tick **Connect even if this network is not broadcasting** so Windows keeps the hidden connection.
    - Open **Settings -> Network & internet -> Wi-Fi -> Hardware properties -> IP assignment -> Edit -> Manual (IPv4)**:
      - **IP address:** `192.168.4.2`
      - **Subnet mask:** `255.255.255.0`
@@ -65,9 +69,11 @@ The scanner's `Scanner3D` Wi-Fi has **no internet**. Your laptop uses two connec
    - Internet reachable (`1.1.1.1:443`)?
    - Which adapter is carrying internet?
 
-### Exhibition Quiz Devices (1–2 Booth Phones / Tablets)
+### Exhibition Quiz Devices
 
-Because the ESP32 `Scanner3D` access point has an **8-device Wi-Fi limit** (3 ESP32-CAMs + 1 scanner laptop already use 4 slots), run the exhibition quiz on **1–2 team-owned phones or tablets** placed at the booth rather than having dozens of visitors join `Scanner3D`. Connect those 1–2 booth devices to `Scanner3D` and scan the QR code (`http://192.168.4.2:8000/quiz`) on the Visitor display.
+The ESP32 `Scanner3D` access point has a **5-client limit**: 3 ESP32-CAMs + 1 scanner laptop = 4, with 1 spare. Visitors use **mobile data** for the quiz and do not join `Scanner3D`.
+
+See [`quiz-web/README.md`](quiz-web/README.md) for quiz setup, Upstash, Vercel environment-variable names, deploy, and operator token handling. Run the two team drills on Preview only; Production is read-only on the day. See [`docs/quiz-day-of-drills.md`](docs/quiz-day-of-drills.md).
 
 ### Hardware & Route Security
 
@@ -204,4 +210,4 @@ python -m unittest tests/test_geometry.py
 - **No internet while on `Scanner3D`:** Make sure Gateway is empty on `Scanner3D`, then check Ethernet or USB phone tethering and click **Check Network**.
 - **LEDs stay ON when commanded OFF (or opposite):** Flip `LIGHTS_ACTIVE_LEVEL` (`HIGH` <-> `LOW`) in `firmware/controller/controller.ino`.
 - **Acrylic plate shows faint laser ghost dots:** Run **1. Masks (SAM 2)** before **2. Laser Cloud**, and keep `scan.min_z_mm` at `-0.5` in `config.json`.
-- **QR code quiz (`http://192.168.4.2:8000/quiz`) won't load on phone:** Check the phone joined `Scanner3D` Wi-Fi and disable mobile data briefly if the phone refuses local HTTP.
+- **QR code quiz won't load on phone:** The cloud quiz uses mobile data; confirm the QR points to the cloud URL. For the local `/quiz` fallback only, join `Scanner3D` and allow local HTTP.

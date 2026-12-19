@@ -2,7 +2,6 @@
   "project_name": "TriScan 3D Scanner",
   "hardware": {
     "wifi_ssid": "Scanner3D",
-    "wifi_password": "scan12345",
     "controller_ip": "192.168.4.1",
     "controller_port": 80,
     "laptop_scanner_ip": "192.168.4.2",
@@ -13,7 +12,6 @@
     "settle_ms": 500,
     "halfsteps_per_plate_rev": 57567.4124,
     "lights_active_high": true,
-    "api_secret": "triscan-local-key",
     "cameras": [
       {
         "id": 1,
