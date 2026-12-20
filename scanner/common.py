@@ -42,6 +42,10 @@ REAL_HARDWARE_SECRETS_ERROR = (
 )
 
 
+class DoorOpenError(RuntimeError):
+    """Controller refused a motion/laser command because the door is open."""
+
+
 def require_hardware_secrets(cfg: Dict[str, Any]) -> None:
     """Refuse real-hardware use until the local secret file is configured."""
     hw = cfg.get("hardware", {})
@@ -281,6 +285,8 @@ class ControllerStatus:
     boot: Optional[str] = None
     reset_reason: Optional[int] = None
     uptime_ms: Optional[int] = None
+    door_open: bool = False
+    coils_energized: Optional[bool] = None
 
 
 class HardwareClient:
@@ -338,6 +344,8 @@ class HardwareClient:
                         f"Controller does not support this command (404): {self._redact(url)}. "
                         "Re-flash the current controller.ino."
                     ) from exc
+                if status == 409 and "door open" in body.lower():
+                    raise DoorOpenError(body or "error 409 door open") from exc
                 if status in (400, 409):
                     detail = self._redact(body or url)
                     raise RuntimeError(
@@ -375,6 +383,9 @@ class HardwareClient:
         boot = parts.get("boot") or None
         reset_reason = self._opt_int(parts.get("reset"))
         uptime_ms = self._opt_int(parts.get("uptime_ms"))
+        door_open = parts.get("door_open", "0") == "1"
+        coils_raw = parts.get("coils")
+        coils_energized = None if coils_raw is None else coils_raw == "1"
         return ControllerStatus(
             angle_deg=angle_deg,
             lasers=(laser_bits[0], laser_bits[1], laser_bits[2]),
@@ -385,6 +396,8 @@ class HardwareClient:
             boot=boot,
             reset_reason=reset_reason,
             uptime_ms=uptime_ms,
+            door_open=door_open,
+            coils_energized=coils_energized,
         )
 
     @staticmethod
@@ -491,6 +504,8 @@ class HardwareClient:
                 "Controller refused the move (403): hardware.api_secret in config.local.json "
                 "does not match API_KEY in firmware/secrets.h. Make them identical and re-flash."
             )
+        if resp.status_code == 409 and "door open" in resp.text.lower():
+            raise DoorOpenError(resp.text.strip() or "error 409 door open")
         if resp.status_code == 400:
             raise RuntimeError(f"Controller rejected the move (400): {self._redact(resp.text.strip())}")
         try:

@@ -43,6 +43,7 @@
             <span class="status-item" id="healthCam1">Cam 1 (Top): --</span>
             <span class="status-item" id="healthCam2">Cam 2 (Side): --</span>
             <span class="status-item" id="healthCam3">Cam 3 (Bottom): --</span>
+            <span class="status-item" id="healthDoor">Door: --</span>
           </div>
         </div>
 
@@ -51,6 +52,11 @@
             <input type="checkbox" id="demoToggle" />
             <span class="toggle-track"><span class="toggle-thumb"></span></span>
             <span>Demo mode</span>
+          </label>
+          <label class="toggle" id="demoDoorRow" hidden>
+            <input type="checkbox" id="demoDoorToggle" />
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+            <span>Test door open</span>
           </label>
           <button id="btnOpenPinModal" class="btn btn-quiet btn-block">Exit kiosk</button>
         </div>
@@ -79,7 +85,7 @@
                   <button id="btnCaptureThumbs" class="btn btn-quiet btn-sm">Take test photos</button>
                 </div>
                 <div class="thumbs">
-                  <figure class="thumb c1"><img id="thumb1" alt="Top camera" /><figcaption><i></i>Top <span>+38°</span></figcaption></figure>
+                  <figure class="thumb c1"><img id="thumb1" alt="Top camera" /><figcaption><i></i>Top <span>+55°</span></figcaption></figure>
                   <figure class="thumb c2"><img id="thumb2" alt="Side camera" /><figcaption><i></i>Side <span>0°</span></figcaption></figure>
                   <figure class="thumb c3"><img id="thumb3" alt="Bottom camera" /><figcaption><i></i>Bottom <span>−32°</span></figcaption></figure>
                 </div>
@@ -160,6 +166,7 @@
 
                 <p class="note" id="hsprWarning" hidden>Turntable not measured yet, angles may be off.</p>
                 <p class="note" id="staleWarning" hidden>Turntable scale changed. Redo the turntable step for all 3 cameras.</p>
+                <p class="note" id="doorBanner" hidden>Door open. Scan paused. Close the door, check nobody moved the plate, then press Resume.</p>
                 <button id="btnStartScan" class="btn btn-start">Start scan</button>
                 <div class="btn-pair">
                   <button id="btnPauseScan" class="btn btn-quiet">Pause</button>

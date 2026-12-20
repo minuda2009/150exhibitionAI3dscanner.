@@ -57,6 +57,7 @@ from scanner.calibrate import (
 )
 from scanner.capture import ScanControl, run_capture
 from scanner.common import (
+    DoorOpenError,
     board_params,
     ROOT_DIR,
     EventEmitter,
@@ -402,6 +403,10 @@ class ScannerHub:
             "status_text": "Ready",
             "current_scan": None,
             "active_result": None,
+            "door_open": False,
+            "paused_reason": None,
+            "demo_door_open": False,
+            "demo_motor_released": False,
             "logs": [],
         }
 
@@ -551,8 +556,23 @@ def _run_demo_scan_and_process(
 
     angle_deg = 0.0
     stopped = False
-    for i in range(laser_steps):
-        if not control.wait_if_paused(emitter):
+
+    def wait_demo_door() -> bool:
+        while hub.state.get("demo_door_open"):
+            if not control.pause_event.is_set():
+                control.pause("door")
+                hub.emit("state", {"door_open": True, "paused_reason": "door"})
+                emitter.emit("door", open=True)
+                emitter.log(
+                    "Door open. Scan paused. Close the door, check nobody moved the plate, then press Resume."
+                )
+            if not control.wait_if_paused(emitter):
+                return False
+        return True
+
+    i = 0
+    while i < laser_steps:
+        if not wait_demo_door():
             stopped = True
             break
 
@@ -581,15 +601,18 @@ def _run_demo_scan_and_process(
             eta_s=round(eta_s, 1),
             message=f"Measuring with lasers… {int(round((i + 1) / laser_steps * 100))}%",
         )
+        if hub.state.get("demo_door_open"):
+            continue
         angle_deg = next_angle
+        i += 1
         emitter.emit("angle", angle_deg=angle_deg)
         time.sleep(delay_s * 0.5)
 
     if not stopped:
         emitter.emit("lights", on=True)
-        emitter.log("[DEMO MODE] Starting simulated lit photo round (24V LEDs ON)...")
+        emitter.log("[DEMO MODE] Starting simulated lit photo round (LED lamp ON)...")
         for j in range(photo_steps):
-            if not control.wait_if_paused(emitter):
+            if not wait_demo_door():
                 stopped = True
                 break
             for cid in (1, 2, 3):
@@ -603,6 +626,8 @@ def _run_demo_scan_and_process(
                 eta_s=round((total_units - done) * delay_s, 1),
                 message=f"Taking photos for the AI… {int(round((j + 1) / photo_steps * 100))}%",
             )
+            if hub.state.get("demo_door_open"):
+                continue
             angle_deg += photo_deg
             emitter.emit("angle", angle_deg=angle_deg)
             time.sleep(delay_s)
@@ -666,7 +691,7 @@ def _normalize_client_ip(host: str) -> str:
 
 
 def _safe_all_off(cfg: Dict[str, Any], hub: Optional[ScannerHub] = None) -> None:
-    """Turn off all lasers and 24V LEDs and release stepper coils; ignore errors."""
+    """Turn off all lasers and the LED lamp and release stepper coils; ignore errors."""
     if hub is not None and hub.scan_control is not None:
         try:
             hub.scan_control.stop()
@@ -905,13 +930,27 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     def get_health() -> Dict[str, Any]:
         if hub.state["demo_mode"]:
             health = {"controller": True, "cameras": {"1": True, "2": True, "3": True}, "demo": True}
+            door_open = bool(hub.state.get("demo_door_open", False))
+            coils_energized = not bool(hub.state.get("demo_motor_released", False))
         else:
-            health = HardwareClient(cfg).check_health()
+            client = HardwareClient(cfg)
+            health = client.check_health()
             health["demo"] = False
+            door_open = None
+            coils_energized = None
+            if health["controller"]:
+                try:
+                    status = client.get_status(timeout_s=1.5)
+                    door_open = bool(status.door_open)
+                    coils_energized = status.coils_energized
+                except Exception:
+                    pass
 
         bat = psutil.sensors_battery()
         return {
             **health,
+            "door_open": door_open,
+            "coils_energized": coils_energized,
             "cpu_percent": psutil.cpu_percent(interval=None),
             "ram_percent": psutil.virtual_memory().percent,
             "charger_plugged": bool(bat.power_plugged) if bat is not None else None,
@@ -948,11 +987,19 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
         }
 
     @app.post("/api/demo")
-    def set_demo_mode(enabled: bool = True) -> Dict[str, Any]:
+    def set_demo_mode(enabled: bool = True, door_open: Optional[bool] = None) -> Dict[str, Any]:
         hub.state["demo_mode"] = bool(enabled)
-        hub.emit("state", {"demo_mode": bool(enabled)})
+        if door_open is not None:
+            hub.state["demo_door_open"] = bool(door_open)
+        hub.emit("state", {
+            "demo_mode": bool(enabled),
+            "door_open": bool(hub.state.get("demo_door_open", False)),
+        })
         hub.make_emitter().log(f"Demo mode {'ENABLED' if enabled else 'DISABLED'}.")
-        return {"demo_mode": hub.state["demo_mode"]}
+        return {
+            "demo_mode": hub.state["demo_mode"],
+            "door_open": bool(hub.state.get("demo_door_open", False)),
+        }
 
     @app.get("/api/camera/{cam_id}/snapshot")
     def camera_snapshot(cam_id: int) -> Response:
@@ -1001,7 +1048,9 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/hardware/release")
     def release_motor() -> Dict[str, Any]:
-        if not hub.state["demo_mode"]:
+        if hub.state["demo_mode"]:
+            hub.state["demo_motor_released"] = True
+        else:
             HardwareClient(cfg).release_motor()
         return {"released": True}
 
@@ -1100,7 +1149,19 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
                 status_code=409,
                 detail="Turntable scale changed. Redo the turntable step for all 3 cameras.",
             )
+        if not use_demo:
+            try:
+                if HardwareClient(cfg).get_status(timeout_s=1.5).door_open:
+                    raise HTTPException(status_code=409, detail="error 409 door open")
+            except DoorOpenError as exc:
+                raise HTTPException(status_code=409, detail="error 409 door open") from exc
+            except HTTPException:
+                raise
+            except Exception:
+                pass
         hub.state["demo_mode"] = use_demo
+        hub.state["paused_reason"] = None
+        hub.state["demo_motor_released"] = False
         control = ScanControl()
         hub.scan_control = control
 
@@ -1136,16 +1197,35 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     def pause_scan() -> Dict[str, Any]:
         if hub.scan_control is None:
             return {"paused": False}
-        if hub.scan_control.pause_event.is_set():
-            hub.scan_control.resume()
+        control = hub.scan_control
+        if control.pause_event.is_set():
+            if control.pause_reason == "door":
+                if hub.state.get("demo_mode"):
+                    door_open = bool(hub.state.get("demo_door_open", False))
+                    coils_energized = not bool(hub.state.get("demo_motor_released", False))
+                else:
+                    status = HardwareClient(cfg).get_status(timeout_s=1.5)
+                    door_open = bool(status.door_open)
+                    coils_energized = status.coils_energized
+                if door_open:
+                    raise HTTPException(status_code=409, detail="Door open")
+                if coils_energized is False:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Plate position lost. Stop and start a new scan.",
+                    )
+            control.resume()
+            hub.emit("state", {"paused_reason": None})
             return {"paused": False}
-        hub.scan_control.pause()
+        control.pause("operator")
+        hub.emit("state", {"paused_reason": "operator"})
         return {"paused": True}
 
     @app.post("/api/scan/stop")
     def stop_scan() -> Dict[str, Any]:
         if hub.scan_control is not None:
             hub.scan_control.stop()
+        hub.emit("state", {"paused_reason": None})
         return {"stopping": True}
 
     # -------------------------------------------------------------------------

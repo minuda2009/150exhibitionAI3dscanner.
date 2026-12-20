@@ -634,6 +634,10 @@ function applyState(st) {
   if (!st) return;
   if (typeof st.demo_mode === "boolean") {
     $("demoToggle").checked = st.demo_mode;
+    $("demoDoorRow").hidden = !st.demo_mode;
+  }
+  if (st.door_open !== undefined || st.paused_reason !== undefined) {
+    updateDoorState(st.door_open, st.paused_reason);
   }
   if (st.angle_deg != null) {
     $("angleDisplay").textContent = `Angle: ${Number(st.angle_deg).toFixed(1)}°`;
@@ -661,6 +665,11 @@ async function refreshHealth() {
     setPill("healthCam1", "Cam 1 (Top)", h.cameras["1"]);
     setPill("healthCam2", "Cam 2 (Side)", h.cameras["2"]);
     setPill("healthCam3", "Cam 3 (Bottom)", h.cameras["3"]);
+    updateDoorState(h.door_open, h.state && h.state.paused_reason);
+    if (h.demo) {
+      $("demoDoorRow").hidden = false;
+      $("demoDoorToggle").checked = Boolean(h.door_open);
+    }
     $("cpuRamMetric").textContent = `CPU: ${Math.round(h.cpu_percent)}% | RAM: ${Math.round(h.ram_percent)}%`;
     if (h.charger_plugged === true) {
       $("chargerMetric").textContent = "Power: Charger Plugged In";
@@ -679,6 +688,15 @@ function setPill(id, label, online) {
   const el = $(id);
   el.textContent = `${label}: ${online ? "ONLINE" : "OFFLINE"}`;
   el.className = `status-item ${online ? "online" : "offline"}`;
+}
+
+function updateDoorState(doorOpen, pausedReason) {
+  const el = $("healthDoor");
+  const open = doorOpen === true;
+  el.textContent = `Door: ${open ? "OPEN" : "shut"}`;
+  el.className = `status-item ${open ? "offline" : "online"}`;
+  $("doorBanner").hidden = !(open || pausedReason === "door");
+  $("btnPauseScan").textContent = pausedReason === "door" ? "Resume" : "Pause";
 }
 
 async function refreshNetwork() {
@@ -935,8 +953,14 @@ function closePinModal() {
 function wireEvents() {
   $("demoToggle").onchange = async (e) => {
     await api(`/api/demo?enabled=${e.target.checked}`, { method: "POST" });
+    $("demoDoorRow").hidden = !e.target.checked;
     refreshHealth();
     refreshNetwork();
+  };
+
+  $("demoDoorToggle").onchange = async (e) => {
+    await api(`/api/demo?enabled=${$("demoToggle").checked}&door_open=${e.target.checked}`, { method: "POST" });
+    refreshHealth();
   };
 
   $("btnRefreshAll").onclick = () => {

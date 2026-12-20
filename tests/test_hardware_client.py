@@ -18,6 +18,7 @@ import pytest
 import requests
 
 from scanner.common import (
+    DoorOpenError,
     EventEmitter,
     HardwareClient,
     REAL_HARDWARE_SECRETS_ERROR,
@@ -119,3 +120,37 @@ def test_event_emitter_masks_key_for_operator_payloads() -> None:
     encoded = json.dumps(events)
     assert TEST_KEY not in encoded
     assert "key=***" in encoded
+
+
+class StatusSession:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def get(self, url: str, timeout: Any = None) -> FakeResponse:
+        return FakeResponse(200, self.text)
+
+
+def test_get_status_parses_door_open_and_coils() -> None:
+    client = HardwareClient(_cfg())
+    client.session = StatusSession(
+        "angle=12.00 lasers=0,0,0 lights=0 halfsteps=100 target=12.0000 "
+        "hspr=57567.4124 boot=1a2b3c4d reset=1 uptime_ms=9999 door_open=1 coils=0"
+    )
+
+    status = client.get_status()
+
+    assert status.door_open is True
+    assert status.coils_energized is False
+
+
+def test_door_open_error_is_raised_for_laser_on() -> None:
+    client = HardwareClient(_cfg())
+
+    class DoorSession:
+        def get(self, url: str, timeout: Any = None) -> FakeResponse:
+            return FakeResponse(409, "error 409 door open")
+
+    client.session = DoorSession()
+    with pytest.raises(DoorOpenError) as exc:
+        client.set_laser(1, True)
+    assert "door open" in str(exc.value)
