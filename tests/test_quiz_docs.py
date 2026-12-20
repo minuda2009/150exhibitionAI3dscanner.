@@ -152,9 +152,10 @@ def test_env_example_has_names_only() -> None:
     text = ENV_EXAMPLE.read_text(encoding="utf-8")
     for name in SECRET_NAMES + OPTIONAL_NAMES:
         assert name in text
-    for line in text.splitlines():
-        if line.startswith(tuple(SECRET_NAMES)):
-            assert line.endswith("="), line
+    assignment_lines = [line for line in text.splitlines() if "=" in line]
+    assert assignment_lines
+    for line in assignment_lines:
+        assert line.rstrip().endswith("="), line
 
 
 def test_secret_hygiene_uses_untracked_file() -> None:
