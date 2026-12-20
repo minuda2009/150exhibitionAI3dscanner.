@@ -17,7 +17,7 @@
         "id": 1,
         "name": "top",
         "ip": "192.168.4.11",
-        "elevation_deg": 38.0,
+        "elevation_deg": 55.0,
         "azimuth_deg": 0.0,
         "board_face": "up",
         "laser_scan_axis": "row",
