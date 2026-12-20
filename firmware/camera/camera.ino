@@ -4,7 +4,7 @@
  * What it does:
  *   Shared firmware for all 3 ESP32-CAM AI-Thinker (OV2640) modules.
  *   Connects to the "Scanner3D" Wi-Fi AP with a static IP based on CAM_ID:
- *     CAM_ID 1 -> 192.168.4.11 (Top +38 deg)
+ *     CAM_ID 1 -> 192.168.4.11 (Top +55 deg)
  *     CAM_ID 2 -> 192.168.4.12 (Side 0 deg)
  *     CAM_ID 3 -> 192.168.4.13 (Bottom -32 deg)
  *   Serves XGA (1024x768) JPEG frames with 2 PSRAM buffers and fresh-frame

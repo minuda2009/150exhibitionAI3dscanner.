@@ -16,10 +16,11 @@ Do not trust this brief blindly either — confirm each issue in the code before
 | Part | What | Where |
 |---|---|---|
 | Controller | ESP32-WROOM DevKit. Runs a hidden Wi-Fi AP **Scanner3D** (max 5 clients) at 192.168.4.1. HTTP API: `/ping /status /step /laser /lights /zero /release /all_off` (all but `/ping` need `?key=`) | `firmware/controller/controller.ino` |
-| Cameras | 3× ESP32-CAM AI-Thinker (OV2640) at .11 top +38°, .12 side 0°, .13 bottom −32° (looks up through a 250 mm clear acrylic disk). `/ping /capture /lock /unlock` | `firmware/camera/camera.ino` (set `CAM_ID` per board) |
+| Cameras | 3× ESP32-CAM AI-Thinker (OV2640) at .11 top +55°, .12 side 0°, .13 bottom −32° (looks up through a 250 mm clear acrylic disk). `/ping /capture /lock /unlock` | `firmware/camera/camera.ino` (set `CAM_ID` per board) |
 | Turntable | 28BYJ-48 + ULN2003 on GPIO 25/26/27/14. **Friction drive: GT2 20T pulley wrapped in an O-ring (ID 14–15 mm, 2.5–3 mm thick) pressing the 250 mm acrylic disk** sitting on a 200 mm square lazy-Susan | controller |
 | Lasers | 3× 650 nm 5 mW line lasers (Class 3R) on GPIO 16/17/18 via transistors | controller |
-| Lights | 6× 24 V LEDs via relay on GPIO 19, own 24 V adapter. Electronics on 5 V 3 A | controller |
+| Lights | 5 V USB LED lamp via relay on GPIO 19. Electronics on 5 V 3 A | controller |
+| Door sense | GPIO 32 divider: switched laser 5 V -> 10 kΩ -> GPIO 32 -> 20 kΩ -> GND. About 3.3 V shut; LOW open. No internal pull-up | controller |
 | Laptop | Windows, Ryzen 7 5700U, 16 GB, **no NVIDIA GPU**, at 192.168.4.2 on Scanner3D. Internet via Ethernet/USB tethering | — |
 | Backend | FastAPI + WebSocket, port 8000. Demo mode simulates all hardware | `backend/server.py`, `backend/quiz_data.py` |
 | Scan pipeline | Round 1: lights off, one laser at a time, 2° steps (4° quick), optional dark frames. Round 2: lights on, photo every 15°. Laser triangulation (ray–plane) → table coords → crop below plate → yaw-align cams to cam2 | `scanner/capture.py`, `scanner/laser_scan.py`, `scanner/common.py` |

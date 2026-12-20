@@ -1,30 +1,31 @@
 # 3D Scanner — Dual-Method (Laser + Open-Weight AI) Project Guide
 
-This is a benchtop 3D scanner built around a **clear 250 mm acrylic turntable**, **3 × ESP32-CAM cameras**, **3 × red line lasers**, **6 × 24V white LEDs**, and an **ESP32-WROOM-32 controller** running its own Wi-Fi network (`Scanner3D`).
+This is a benchtop 3D scanner built around a **clear 250 mm acrylic turntable**, **3 × ESP32-CAM cameras**, **3 × red line lasers**, a **5V USB LED lamp**, and an **ESP32-WROOM-32 controller** running its own Wi-Fi network (`Scanner3D`).
 
 1. **Laser round (dark room / lights OFF):** Triangulates exact **millimetre** coordinates on the top, sides, and bottom through the clear plate.
-2. **Photo round (24V LEDs ON):** Takes lit 360° photos for **SAM 2** cutout and **open-weight AI** (TRELLIS / TripoSR via Hugging Face Space, or Colab backup) to build missing/occluded surfaces.
+2. **Photo round (LED lamp ON):** Takes lit 360° photos for **SAM 2** cutout and **open-weight AI** (TRELLIS / TripoSR via Hugging Face Space, or Colab backup) to build missing/occluded surfaces.
 3. **Merge:** Scales and aligns the AI mesh onto the true-mm laser point cloud and exports a 3D-printable `final.stl` (or falls back cleanly to a laser-only STL if offline).
 
 ---
 
 ## 1. Hardware Wiring Table
 
-> **Power rule:** Keep electronics (**5V 3A** supply) and the 6 white LEDs (**separate 24V adapter**) on their own power rails. The 5V relay module on **GPIO 19** only switches the 24V LED loop.
+> **Power rule:** Keep the electronics on the **5V 3A** supply. The 5V relay module on **GPIO 19** switches a **5V USB LED lamp**.
 
 | Component | ESP32-WROOM-32 Pin | Power / Notes |
 | --- | --- | --- |
 | **Stepper ULN2003 IN1–IN4** (28BYJ-48, 21 mm wheel on 250 mm plate) | `GPIO 25, 26, 27, 14` | **5V 3A** rail + shared GND |
-| **Laser 1** (Top camera `+38°`) via transistor | `GPIO 16` | **5V 3A** rail + resistor/transistor (`HIGH` = ON) |
+| **Laser 1** (Top camera `+55°`) via transistor | `GPIO 16` | **5V 3A** rail + resistor/transistor (`HIGH` = ON) |
 | **Laser 2** (Side camera `0°`) via transistor | `GPIO 17` | **5V 3A** rail + resistor/transistor (`HIGH` = ON) |
 | **Laser 3** (Bottom camera `-32°`) via transistor | `GPIO 18` | **5V 3A** rail + resistor/transistor (`HIGH` = ON) |
-| **1-Ch 5V Relay Module IN** (switches **6 × 24V white LEDs**) | `GPIO 19` | Coil on **5V 3A**; Relay `COM` & `NO` switch **separate 24V adapter** |
+| **1-Ch 5V Relay Module IN** (switches **5V USB LED lamp**) | `GPIO 19` | Coil on **5V 3A**; Relay `COM` & `NO` switch the lamp supply |
+| **Door sense divider** | `GPIO 32` | Switched laser **5V** -> **10 kΩ** -> `GPIO 32` -> **20 kΩ** -> **GND**. About **3.3 V** when shut. **No internal pull-up.** Wire break or unplug reads **LOW = open**. |
 
 ### Camera Static IPs (`firmware/camera/camera.ino`)
 
 | Camera | `CAM_ID` | Mounting Angle | Static IP | Board Face during Turntable Calib |
 | --- | --- | --- | --- | --- |
-| Cam 1 (Top) | `1` | `+38°` looking down | `192.168.4.11` | **Face-UP** |
+| Cam 1 (Top) | `1` | `+55°` looking down | `192.168.4.11` | **Face-UP** |
 | Cam 2 (Side) | `2` | `0°` horizontal | `192.168.4.12` | **Standing upright**, facing Cam 2 |
 | Cam 3 (Bottom) | `3` | `-32°` looking up through acrylic | `192.168.4.13` | **Small board, face-DOWN** |
 

@@ -6,7 +6,8 @@
  *   Creates the "Scanner3D" Wi-Fi Access Point (192.168.4.1) and exposes a
  *   plain-text HTTP API to rotate the turntable one-direction only, switch the
  *   3 red line lasers (GPIO 16, 17, 18), and switch a 5V relay on GPIO 19
- *   for a 5V USB LED lamp.
+ *   for a 5V USB LED lamp. A door switch on GPIO 32 cuts the lasers and stops
+ *   a move without releasing the stepper coils.
  *
  * How to run:
  *   1. Open in Arduino IDE (ESP32 Arduino Core 2.x or 3.x).
@@ -87,6 +88,13 @@ const int LASER_PINS[3] = {16, 17, 18};
 const int LIGHTS_PIN = 19;
 const int LIGHTS_ACTIVE_LEVEL = HIGH;
 
+// Door sense on GPIO 32. The divider senses the switched laser 5 V line:
+// switched laser 5 V -> 10k -> GPIO32 -> 20k -> GND. About 3.3 V when shut.
+// No internal pull-up. If the switch wire breaks or is unplugged, the 20k
+// pulls GPIO32 LOW, so a fault reads door open.
+const int DOOR_PIN = 32;
+const unsigned long DOOR_SHUT_DEBOUNCE_MS = 50;
+
 // 8-step half-step drive table for 28BYJ-48
 const uint8_t HALFSTEP_SEQ[8][4] = {
   {1, 0, 0, 0},
@@ -122,6 +130,8 @@ bool laserState[3] = {false, false, false};
 bool lightsOn = false;
 bool coilsEnergized = false;
 bool moveInProgress = false;
+bool doorOpen = false;
+unsigned long lastDoorHighMs = 0;
 unsigned long lastCommandMs = 0;
 
 // ============================================================================
@@ -144,27 +154,66 @@ void releaseStepperCoils() {
   coilsEnergized = false;
 }
 
-void stepForwardHalfSteps(long count) {
+void setLaser(int idx0Based, bool on) {
+  laserState[idx0Based] = on;
+  digitalWrite(LASER_PINS[idx0Based], on ? HIGH : LOW);
+}
+
+void allLasersOff() {
+  for (int i = 0; i < 3; i++) {
+    setLaser(i, false);
+  }
+}
+
+void serviceDoor() {
+  bool high = digitalRead(DOOR_PIN) == HIGH;
+  if (!high) {
+    if (!doorOpen) {
+      doorOpen = true;
+      allLasersOff();
+    }
+    lastDoorHighMs = 0;
+    return;
+  }
+  if (doorOpen) {
+    if (lastDoorHighMs == 0) {
+      lastDoorHighMs = millis();
+    } else if (millis() - lastDoorHighMs >= DOOR_SHUT_DEBOUNCE_MS) {
+      doorOpen = false;
+      lastDoorHighMs = 0;
+    }
+  }
+}
+
+long stepForwardHalfSteps(long count) {
   if (count > 0) {
     coilsEnergized = true;
     moveInProgress = true;
   }
+  long done = 0;
+  serviceDoor();
   for (long s = 0; s < count; s++) {
+    // Check every 8 half-steps: 8 x 1.5 ms = 12 ms, inside the 20 ms limit.
+    if ((s & 0x07) == 0) {
+      serviceDoor();
+      if (doorOpen) break;
+    }
     seqIndex = (seqIndex + 1) % 8;
     writeStepperPhase(seqIndex);
+    currentHalfSteps++;
+    done++;
     delayMicroseconds(STEP_DELAY_US);
     // Feed watchdog and keep Wi-Fi stack responsive during longer moves.
     if ((s & 0x3F) == 0) {
       yield();
     }
   }
-  currentHalfSteps += count;
+  if (doorOpen) {
+    // Hold the coils and keep the counter on the steps actually taken.
+    targetAngleDeg = getCurrentAngleDeg();
+  }
   moveInProgress = false;
-}
-
-void setLaser(int idx0Based, bool on) {
-  laserState[idx0Based] = on;
-  digitalWrite(LASER_PINS[idx0Based], on ? HIGH : LOW);
+  return done;
 }
 
 void setLights(bool on) {
@@ -174,9 +223,7 @@ void setLights(bool on) {
 }
 
 void allOffAndRelease() {
-  for (int i = 0; i < 3; i++) {
-    setLaser(i, false);
-  }
+  allLasersOff();
   setLights(false);
   releaseStepperCoils();
 }
@@ -199,11 +246,11 @@ void handlePing() {
 
 void handleStatus() {
   if (!isAuthorized()) return;
-  char buf[192];
+  char buf[256];
   snprintf(
     buf,
     sizeof(buf),
-    "angle=%.2f lasers=%d,%d,%d lights=%d halfsteps=%ld target=%.4f hspr=%.4f boot=%08lx reset=%d uptime_ms=%lu",
+    "angle=%.2f lasers=%d,%d,%d lights=%d halfsteps=%ld target=%.4f hspr=%.4f boot=%08lx reset=%d uptime_ms=%lu door_open=%d coils=%d",
     getCurrentAngleDeg(),
     laserState[0] ? 1 : 0,
     laserState[1] ? 1 : 0,
@@ -214,7 +261,9 @@ void handleStatus() {
     halfstepsPerPlateRev,
     (unsigned long)bootId,
     (int)resetReason,
-    (unsigned long)millis()
+    (unsigned long)millis(),
+    doorOpen ? 1 : 0,
+    coilsEnergized ? 1 : 0
   );
   server.send(200, "text/plain", buf);
 }
@@ -230,6 +279,10 @@ void handleStep() {
   // Turntable moves forward only and is clamped to 0 < deg <= 45 per command.
   if (stepDeg <= 0.0 || stepDeg > 45.0) {
     server.send(400, "text/plain", "error deg must satisfy 0 < deg <= 45");
+    return;
+  }
+  if (doorOpen) {
+    server.send(409, "text/plain", "error 409 door open");
     return;
   }
 
@@ -253,6 +306,10 @@ void handleStep() {
 
   if (deltaSteps > 0) {
     stepForwardHalfSteps(deltaSteps);
+  }
+  if (doorOpen) {
+    server.send(409, "text/plain", "error 409 door open");
+    return;
   }
 
   // Wait for acrylic plate vibration to settle before cameras shoot.
@@ -290,10 +347,18 @@ void handleGoto() {
     server.send(400, "text/plain", "error target is behind current angle");
     return;
   }
+  if (doorOpen) {
+    server.send(409, "text/plain", "error 409 door open");
+    return;
+  }
 
   targetAngleDeg = targetDeg;
   if (deltaSteps > 0) {
     stepForwardHalfSteps(deltaSteps);
+  }
+  if (doorOpen) {
+    server.send(409, "text/plain", "error 409 door open");
+    return;
   }
 
   delay(SETTLE_MS);
@@ -347,6 +412,10 @@ void handleLaser() {
   }
 
   bool on = (onVal == 1);
+  if (on && doorOpen) {
+    server.send(409, "text/plain", "error 409 door open");
+    return;
+  }
   if (id == 0) {
     for (int i = 0; i < 3; i++) {
       setLaser(i, on);
@@ -424,6 +493,13 @@ void setup() {
   pinMode(LIGHTS_PIN, OUTPUT);
   setLights(false);
 
+  pinMode(DOOR_PIN, INPUT);
+  doorOpen = digitalRead(DOOR_PIN) == LOW;
+  lastDoorHighMs = doorOpen ? 0 : millis();
+  if (doorOpen) {
+    allLasersOff();
+  }
+
   WiFi.mode(WIFI_AP);
   WiFi.setSleep(false);
   WiFi.softAPConfig(AP_IP, AP_GATEWAY, AP_SUBNET);
@@ -455,7 +531,9 @@ void setup() {
 }
 
 void loop() {
+  serviceDoor();
   server.handleClient();
+  serviceDoor();
 
   bool anyActive = laserState[0] || laserState[1] || laserState[2] || lightsOn || coilsEnergized;
   if (anyActive && (millis() - lastCommandMs >= WATCHDOG_TIMEOUT_MS)) {
