@@ -5,8 +5,8 @@
  *   Runs on the ESP32-WROOM-32 DevKit controller inside the 3D scanner.
  *   Creates the "Scanner3D" Wi-Fi Access Point (192.168.4.1) and exposes a
  *   plain-text HTTP API to rotate the turntable one-direction only, switch the
- *   3 red line lasers (GPIO 16, 17, 18), and switch the 24V white LED relay
- *   (GPIO 19).
+ *   3 red line lasers (GPIO 16, 17, 18), and switch a 5V relay on GPIO 19
+ *   for a 5V USB LED lamp.
  *
  * How to run:
  *   1. Open in Arduino IDE (ESP32 Arduino Core 2.x or 3.x).
@@ -82,7 +82,7 @@ const unsigned long SETTLE_MS = 500;
 // 3x 5 mW 650 nm line lasers switched by transistors (HIGH = on)
 const int LASER_PINS[3] = {16, 17, 18};
 
-// 6x 24V white LEDs switched via 1-channel 5V relay module on GPIO 19.
+// 5V relay on GPIO 19 switches a 5V USB LED lamp.
 // Change to LOW if using an active-low relay board.
 const int LIGHTS_PIN = 19;
 const int LIGHTS_ACTIVE_LEVEL = HIGH;
