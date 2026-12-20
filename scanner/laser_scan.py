@@ -33,7 +33,7 @@ import cv2
 import numpy as np
 import open3d as o3d
 
-from scanner.calibrate import extract_subpixel_laser_pixels
+from scanner.calibrate import extract_subpixel_laser_pixels, glare_coverage_percent
 from scanner.common import (
     EventEmitter,
     ensure_runtime_dirs,
@@ -45,6 +45,8 @@ from scanner.common import (
     rotation_matrix_z,
     save_calib,
     save_ply_points,
+    glare_mask_is_stale,
+    load_glare_mask,
 )
 from scanner.mask import load_nearest_mask
 
@@ -64,6 +66,7 @@ def process_laser_frame(
     cfg: Dict[str, Any],
     scan_axis: str = "row",
     mask_u8: Optional[np.ndarray] = None,
+    glare_mask_u8: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """
     Triangulate one laser image into Nx3 object-frame 3D points (mm).
@@ -81,6 +84,14 @@ def process_laser_frame(
     )
     if laser_xy.shape[0] == 0:
         return np.empty((0, 3), dtype=np.float64)
+
+    if glare_mask_u8 is not None and glare_mask_u8.shape[:2] == laser_bgr.shape[:2]:
+        h, w = glare_mask_u8.shape[:2]
+        ix = np.clip(np.round(laser_xy[:, 0]).astype(int), 0, w - 1)
+        iy = np.clip(np.round(laser_xy[:, 1]).astype(int), 0, h - 1)
+        laser_xy = laser_xy[glare_mask_u8[iy, ix] == 0]
+        if laser_xy.shape[0] == 0:
+            return np.empty((0, 3), dtype=np.float64)
 
     # Keep only laser pixels inside the dilated foreground mask when available.
     if mask_u8 is not None:
@@ -128,6 +139,34 @@ def process_laser_frame(
     r_back = rotation_matrix_z(-rotation_sign * float(angle_deg))
     pts_obj_mm = (r_back @ pts_table_mm.T).T
     return pts_obj_mm
+
+
+def load_and_report_glare_mask(
+    cfg: Dict[str, Any], cam_id: int, emitter: EventEmitter
+) -> Optional[np.ndarray]:
+    """Load the camera/laser glare mask, log coverage, and warn when missing or stale."""
+    mask = load_glare_mask(cfg, cam_id, cam_id)
+    if mask is None:
+        emitter.log(
+            f"Cam {cam_id}: glare mask missing; acrylic glare may remain in the cloud.",
+            level="warn",
+        )
+        return None
+    pct = glare_coverage_percent(mask)
+    emitter.log(f"Cam {cam_id}: glare mask covers {pct:.1f}% of pixels.")
+    if pct > 15.0:
+        emitter.log(
+            f"Cam {cam_id}: glare mask covers {pct:.1f}% (over 15%). "
+            "Recapture the empty plate if the plate or laser moved.",
+            level="warn",
+        )
+    if glare_mask_is_stale(cfg, cam_id, cam_id):
+        emitter.log(
+            f"Cam {cam_id}: glare mask is older than calib/cam{cam_id}.json; "
+            "recapture the empty plate.",
+            level="warn",
+        )
+    return mask
 
 
 def _clean_outliers(points_mm: np.ndarray, nb_neighbors: int, std_ratio: float) -> np.ndarray:
@@ -261,6 +300,7 @@ def run_laser_scan(
     for cid, cam_cfg, calib, frames in cam_jobs:
         cam_color = np.asarray(cam_cfg.get("color_rgb", [200, 200, 200]), dtype=np.float64)
         scan_axis = str(cam_cfg.get("laser_scan_axis", "row"))
+        glare_mask = load_and_report_glare_mask(cfg, cid, emitter)
         cam_pts: List[np.ndarray] = []
         pending_batch: List[np.ndarray] = []
 
@@ -287,6 +327,7 @@ def run_laser_scan(
                 cfg=cfg,
                 scan_axis=scan_axis,
                 mask_u8=mask_u8,
+                glare_mask_u8=glare_mask,
             )
             if pts_mm.shape[0] > 0:
                 # Each camera's table frame has its own "forward" (x) direction, so rotate by

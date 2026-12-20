@@ -193,6 +193,55 @@ def save_calib(cfg: Dict[str, Any], cam_id: int, data: Dict[str, Any]) -> Path:
     return path
 
 
+def glare_dir(cfg: Dict[str, Any]) -> Path:
+    """Folder for per-camera, per-laser empty-plate glare masks."""
+    path = calib_file_path(cfg, 1).parent / "glare"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def glare_mask_path(cfg: Dict[str, Any], cam_id: int, laser_id: int) -> Path:
+    return glare_dir(cfg) / f"cam{int(cam_id)}_laser{int(laser_id)}.png"
+
+
+def glare_meta_path(cfg: Dict[str, Any], cam_id: int, laser_id: int) -> Path:
+    return glare_dir(cfg) / f"cam{int(cam_id)}_laser{int(laser_id)}.json"
+
+
+def load_glare_mask(cfg: Dict[str, Any], cam_id: int, laser_id: int) -> Optional[np.ndarray]:
+    path = glare_mask_path(cfg, cam_id, laser_id)
+    if not path.exists():
+        return None
+    return cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+
+
+def load_glare_meta(cfg: Dict[str, Any], cam_id: int, laser_id: int) -> Dict[str, Any]:
+    path = glare_meta_path(cfg, cam_id, laser_id)
+    if not path.exists():
+        return {}
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def glare_mask_is_stale(cfg: Dict[str, Any], cam_id: int, laser_id: int) -> bool:
+    """True when calib/cam<N>.json is newer than the saved glare mask."""
+    calib_path = calib_file_path(cfg, cam_id)
+    if not calib_path.exists():
+        return False
+    mask_path = glare_mask_path(cfg, cam_id, laser_id)
+    if not mask_path.exists():
+        return False
+    meta = load_glare_meta(cfg, cam_id, laser_id)
+    try:
+        stamp_ns = int(meta.get("calib_mtime_ns", mask_path.stat().st_mtime_ns))
+    except (TypeError, ValueError, OSError):
+        stamp_ns = mask_path.stat().st_mtime_ns
+    return calib_path.stat().st_mtime_ns > stamp_ns
+
+
 # =============================================================================
 # Event emitter (shared between CLI runs and live FastAPI WebSocket stream)
 # =============================================================================

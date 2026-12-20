@@ -36,6 +36,7 @@ from scanner.common import (
     HardwareClient,
     ensure_runtime_dirs,
     load_config,
+    load_glare_mask,
 )
 
 
@@ -189,6 +190,7 @@ class _LivePreview:
         self.stride = max(1, int(cfg.get("processing", {}).get("live_preview_stride", 3)))
         self.enabled = bool(cfg.get("processing", {}).get("live_preview", True))
         self._calib: Dict[int, Any] = {}
+        self._glare: Dict[int, Any] = {}
         self._cam_cfg = {int(c["id"]): c for c in cfg["hardware"]["cameras"]}
 
     def _get_calib(self, cid: int) -> Optional[Dict[str, Any]]:
@@ -201,6 +203,11 @@ class _LivePreview:
             except Exception:
                 self._calib[cid] = None
         return self._calib[cid]
+
+    def _get_glare(self, cid: int) -> Optional[Any]:
+        if cid not in self._glare:
+            self._glare[cid] = load_glare_mask(self.cfg, cid, cid)
+        return self._glare[cid]
 
     def frame(self, cid: int, laser_path: Path, dark_path: Optional[Path], angle_deg: float) -> None:
         if not self.enabled:
@@ -226,6 +233,7 @@ class _LivePreview:
                 angle_deg=angle_deg,
                 cfg=self.cfg,
                 scan_axis=str(cam_cfg.get("laser_scan_axis", "row")),
+                glare_mask_u8=self._get_glare(cid),
             )
             if pts.shape[0] == 0:
                 return

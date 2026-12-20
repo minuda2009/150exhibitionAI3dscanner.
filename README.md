@@ -165,6 +165,12 @@ Target RMS < 0.5 mm.
 
 **Camera alignment (automatic):** each camera's calibration has its own "forward" direction. After the first scan, the software rotates cameras 1 and 3 about the turntable axis to line up with camera 2, and saves the offset (`yaw_offset_deg` in `calib/camN.json`). For the best result, make the **first scan an object that is not round** (e.g. a small box), so the cameras can line up unambiguously.
 
+**Step D — Empty-plate glare masks:** remove the object, close the door, then run:
+```bash
+python -m scanner.calibrate glare
+```
+The command captures each camera with one laser at a time on the empty plate. It follows the same laser rules: door shut, one laser at a time, watchdog active, and all-off on exit or error. It reuses the existing laser-line threshold `processing.laser_red_only_threshold` and the existing mask dilation `processing.mask_dilate_px`; there are no separate glare settings. Masks are saved per camera and per laser as `calib/glare/camN_laserM.png`, with a `.json` sidecar stamped in Asia/Colombo time. Scans load the matching mask and ignore those pixels. The log prints the masked percentage for each camera and warns above **15%**. Recapture the masks after any camera, laser, or plate change.
+
 ---
 
 ## 7. Running a Scan & Processing (Automatic AI + Offline Backup)
@@ -210,5 +216,5 @@ python -m unittest tests/test_geometry.py
 - **Hardware unreachable (`192.168.4.x` fails):** Confirm Wi-Fi is on `Scanner3D`, IPv4 is `192.168.4.2`, and Gateway is **empty**.
 - **No internet while on `Scanner3D`:** Make sure Gateway is empty on `Scanner3D`, then check Ethernet or USB phone tethering and click **Check Network**.
 - **LEDs stay ON when commanded OFF (or opposite):** Flip `LIGHTS_ACTIVE_LEVEL` (`HIGH` <-> `LOW`) in `firmware/controller/controller.ino`.
-- **Acrylic plate shows faint laser ghost dots:** Run **1. Masks (SAM 2)** before **2. Laser Cloud**, and keep `scan.min_z_mm` at `-0.5` in `config.json`.
+- **Acrylic plate shows faint laser ghost dots:** Run **1. Masks (SAM 2)** before **2. Laser Cloud**, keep `scan.min_z_mm` at `-0.5`, and capture empty-plate glare masks with `python -m scanner.calibrate glare`.
 - **QR code quiz won't load on phone:** The cloud quiz uses mobile data; confirm the QR points to the cloud URL. For the local `/quiz` fallback only, join `Scanner3D` and allow local HTTP.
