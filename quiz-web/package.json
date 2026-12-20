@@ -1,9 +1,9 @@
 {
-  "name": "triscan-quiz-web",
+  "name": "scanner-quiz-web",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Cloud quiz for the TriScan 3D scanner exhibition draw.",
+  "description": "Cloud quiz for the 3D scanner exhibition draw.",
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",

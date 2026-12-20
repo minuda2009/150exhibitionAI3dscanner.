@@ -774,7 +774,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
             quiz_sync.stop()
             _safe_all_off(cfg, hub)
 
-    app = FastAPI(title="TriScan 3D Scanner API", lifespan=lifespan)
+    app = FastAPI(title="3D Scanner API", lifespan=lifespan)
     _, scans_dir = ensure_runtime_dirs(cfg)
     _ensure_demo_sample_ply(resolve_project_path(cfg["paths"]["sample_ply"]))
 
@@ -1689,7 +1689,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run TriScan FastAPI + WebSocket backend.")
+    parser = argparse.ArgumentParser(description="Run the scanner FastAPI + WebSocket backend.")
     parser.add_argument("--host", default=None, help="Bind host (default from config.json: 0.0.0.0).")
     parser.add_argument("--port", type=int, default=None, help="Bind port (default from config.json: 8000).")
     args = parser.parse_args()

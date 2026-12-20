@@ -1,5 +1,5 @@
 {
-  "project_name": "TriScan 3D Scanner",
+  "project_name": "3D Scanner",
   "hardware": {
     "wifi_ssid": "Scanner3D",
     "controller_ip": "192.168.4.1",

@@ -136,7 +136,7 @@ export async function handleHealth(deps: HandlerDeps): Promise<ApiResult> {
   const now = deps.config.now();
   return ok({
     ok: true,
-    service: "triscan-quiz",
+    service: "scanner-quiz",
     server_time: now.toISOString(),
     colombo_hour: colomboHourKey(now),
     draw_mode: deps.config.drawMode,

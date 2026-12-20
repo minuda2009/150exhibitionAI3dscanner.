@@ -862,7 +862,7 @@ def _parse_laser_folder(folder: Path) -> List[Tuple[Path, Optional[Path]]]:
 # =============================================================================
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="TriScan camera intrinsics, turntable frame, and laser plane calibration."
+        description="Camera intrinsics, turntable frame, and laser plane calibration."
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 

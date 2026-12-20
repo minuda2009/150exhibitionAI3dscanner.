@@ -37,7 +37,7 @@ def test_secrets_example_has_placeholders_only() -> None:
 
 
 def test_burned_credentials_are_not_committed() -> None:
-    burned = ["scan" + "12345", "triscan" + "-local-key"]
+    burned = ["scan" + "12345", "tri" + "scan" + "-local-key"]
     paths = [
         ROOT / "README.md",
         ROOT / "AGENT_BRIEF.md",

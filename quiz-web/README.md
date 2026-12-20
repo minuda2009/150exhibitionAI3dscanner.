@@ -1,6 +1,6 @@
-# TriScan Quiz Web
+# Scanner Quiz Web
 
-What it does: serves the cloud quiz API and static quiz page for the TriScan exhibition.
+What it does: serves the cloud quiz API and static quiz page for the 3D scanner exhibition.
 How to run: install, set environment variables locally, test, then deploy with Vercel.
 
 All displayed times and hour boundaries are **Asia/Colombo**. The scanner is offline-first: the

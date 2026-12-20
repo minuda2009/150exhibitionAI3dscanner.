@@ -1,6 +1,6 @@
-# TriScan 3D Scanner — Dual-Method (Laser + Open-Weight AI) Project Guide
+# 3D Scanner — Dual-Method (Laser + Open-Weight AI) Project Guide
 
-TriScan is a benchtop 3D scanner built around a **clear 250 mm acrylic turntable**, **3 × ESP32-CAM cameras**, **3 × red line lasers**, **6 × 24V white LEDs**, and an **ESP32-WROOM-32 controller** running its own Wi-Fi network (`Scanner3D`).
+This is a benchtop 3D scanner built around a **clear 250 mm acrylic turntable**, **3 × ESP32-CAM cameras**, **3 × red line lasers**, **6 × 24V white LEDs**, and an **ESP32-WROOM-32 controller** running its own Wi-Fi network (`Scanner3D`).
 
 1. **Laser round (dark room / lights OFF):** Triangulates exact **millimetre** coordinates on the top, sides, and bottom through the clear plate.
 2. **Photo round (24V LEDs ON):** Takes lit 360° photos for **SAM 2** cutout and **open-weight AI** (TRELLIS / TripoSR via Hugging Face Space, or Colab backup) to build missing/occluded surfaces.
@@ -174,8 +174,8 @@ Target RMS < 0.5 mm.
   2. Click **Start Scan** (`2°` Full or `4°` Quick).
   3. Click **1. Masks (SAM 2)** -> **2. Laser Cloud (mm)** -> **3. Keyframes** -> **4. Auto AI + Merge**:
      - The backend picks the **sharpest, best-lit masked side keyframe** (highest Laplacian variance) and sends it automatically to Hugging Face Space (`TRELLIS`, falling back to `TripoSR`) via `gradio_client`.
-     - **Quality gate:** TriScan scales by height ratio, scores `6 × 24 = 144` initial orientations on ~2,000 points, and runs Open3D ICP with scaling on the best 5. If `fitness < 0.3`, `RMSE > 5 mm`, or scale drifts by `> ±15%`, it rejects the AI fit and falls back to the verified laser-only STL (`"low_confidence": true`).
-     - **Offline / Space Busy?** TriScan **never blocks**: it skips AI, finishes with a **laser-only `final.stl`**, prints a warning, and lets you click **Retry AI** whenever internet returns.
+     - **Quality gate:** The scanner scales by height ratio, scores `6 × 24 = 144` initial orientations on ~2,000 points, and runs Open3D ICP with scaling on the best 5. If `fitness < 0.3`, `RMSE > 5 mm`, or scale drifts by `> ±15%`, it rejects the AI fit and falls back to the verified laser-only STL (`"low_confidence": true`).
+     - **Offline / Space Busy?** The scanner **never blocks**: it skips AI, finishes with a **laser-only `final.stl`**, prints a warning, and lets you click **Retry AI** whenever internet returns.
      - **Manual Colab Backup (also supports VGGT):** Download `scans/<name>/keyframes.zip`, run `colab_ai.ipynb` in Google Colab, and upload `mesh.obj`/`ai_mesh.glb` using **Import AI Mesh**.
 
 ---

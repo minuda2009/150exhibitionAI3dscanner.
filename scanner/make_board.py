@@ -92,7 +92,7 @@ def build_checkerboard_pdf(
         cmds.append(f"{tx:.3f} {ry - 3.0:.3f} m {tx:.3f} {ry + 3.0:.3f} l S")
 
     title = (
-        f"TriScan Checkerboard: {inner_cols}x{inner_rows} inner corners | "
+        f"3D Scanner Checkerboard: {inner_cols}x{inner_rows} inner corners | "
         f"{square_mm:.1f} mm squares | Print at 100% / Actual Size (NO Fit to Page)"
     )
     ruler_label = "100.0 mm check bar (verify with ruler after printing, then glue flat onto stiff card)"
