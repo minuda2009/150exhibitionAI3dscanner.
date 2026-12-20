@@ -24,11 +24,13 @@ Example commands:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from zoneinfo import ZoneInfo
 
 import cv2
 import numpy as np
@@ -39,7 +41,10 @@ from scanner.common import (
     board_params,
     ensure_runtime_dirs,
     fit_plane_svd,
+    calib_file_path,
     get_camera_cfg,
+    glare_mask_path,
+    glare_meta_path,
     intersect_rays_with_plane,
     load_calib,
     load_config,
@@ -147,9 +152,158 @@ def extract_subpixel_laser_pixels(
     return np.asarray(pixels_xy, dtype=np.float64)
 
 
+GLARE_WARN_PERCENT = 15.0
+
+
 # =============================================================================
-# 1. Intrinsics calibration
+# Empty-plate glare masks
 # =============================================================================
+def build_glare_mask(laser_bgr: np.ndarray, threshold: float, dilate_px: int) -> np.ndarray:
+    """Return a 0/255 mask for bright laser reflection pixels, then dilate it."""
+    red = laser_bgr[:, :, 2]
+    mask = (red >= float(threshold)).astype(np.uint8) * 255
+    if dilate_px > 0:
+        k = 2 * int(dilate_px) + 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        mask = cv2.dilate(mask, kernel, iterations=1)
+    return mask
+
+
+def glare_coverage_percent(mask: np.ndarray) -> float:
+    if mask.size == 0:
+        return 0.0
+    return float(100.0 * np.count_nonzero(mask) / mask.size)
+
+
+def _check_door_closed(client: HardwareClient) -> None:
+    if client.get_status().door_open:
+        raise RuntimeError("Door open. Close the door before glare calibration.")
+
+
+def capture_glare_frames(
+    cfg: Dict[str, Any],
+    cam_id: int,
+    laser_ids: Sequence[int],
+    poses: int = 3,
+    emitter: Optional[EventEmitter] = None,
+) -> Dict[int, List[Path]]:
+    """Capture empty-plate laser frames, one laser at a time, with all-off on exit."""
+    emitter = emitter or EventEmitter()
+    calib_dir, _ = ensure_runtime_dirs(cfg)
+    out_dir = calib_dir / "raw" / "glare" / f"cam{cam_id}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    client = HardwareClient(cfg)
+    frames: Dict[int, List[Path]] = {int(lid): [] for lid in laser_ids}
+    poses = max(1, int(poses))
+
+    try:
+        _check_door_closed(client)
+        for pose_idx in range(poses):
+            for lid in laser_ids:
+                _check_door_closed(client)
+                client.set_laser(0, False)
+                client.set_laser(int(lid), True)
+                try:
+                    time.sleep(0.2)
+                    jpg = client.capture_jpeg(cam_id)
+                finally:
+                    client.set_laser(int(lid), False)
+                path = out_dir / f"laser{int(lid)}_pose{pose_idx:02d}.jpg"
+                path.write_bytes(jpg)
+                frames[int(lid)].append(path)
+                emitter.log(
+                    f"Cam {cam_id} laser {lid}: captured glare frame {pose_idx + 1}/{poses}."
+                )
+            if pose_idx + 1 < poses:
+                _check_door_closed(client)
+                client.step_deg(360.0 / poses)
+    finally:
+        client.all_off()
+    return frames
+
+
+def save_glare_mask(
+    cfg: Dict[str, Any],
+    cam_id: int,
+    laser_id: int,
+    mask: np.ndarray,
+    source_frames: Sequence[Path],
+    threshold: float,
+    dilate_px: int,
+) -> Path:
+    path = glare_mask_path(cfg, cam_id, laser_id)
+    if not cv2.imwrite(str(path), mask):
+        raise RuntimeError(f"Could not write glare mask: {path}")
+    calib_path = calib_file_path(cfg, cam_id)
+    meta = {
+        "camera_id": int(cam_id),
+        "laser_id": int(laser_id),
+        "calibrated_at": datetime.now(ZoneInfo("Asia/Colombo")).isoformat(timespec="seconds"),
+        "calib_file": str(calib_path),
+        "calib_mtime_ns": calib_path.stat().st_mtime_ns if calib_path.exists() else None,
+        "threshold": float(threshold),
+        "dilate_px": int(dilate_px),
+        "masked_percent": round(glare_coverage_percent(mask), 2),
+        "source_frames": [p.name for p in source_frames],
+    }
+    glare_meta_path(cfg, cam_id, laser_id).write_text(
+        json.dumps(meta, indent=2), encoding="utf-8"
+    )
+    return path
+
+
+def calibrate_glare(
+    cfg: Dict[str, Any],
+    cam_ids: Sequence[int],
+    laser_ids: Sequence[int],
+    poses: int = 3,
+    emitter: Optional[EventEmitter] = None,
+) -> List[Path]:
+    """Capture and save per-camera, per-laser empty-plate glare masks."""
+    emitter = emitter or EventEmitter()
+    threshold = float(cfg["processing"]["laser_red_only_threshold"])
+    dilate_px = int(cfg["processing"]["mask_dilate_px"])
+    saved: List[Path] = []
+
+    for cam_id in cam_ids:
+        frames_by_laser = capture_glare_frames(
+            cfg, int(cam_id), laser_ids, poses=poses, emitter=emitter
+        )
+        for laser_id, frames in frames_by_laser.items():
+            mask = np.zeros((1, 1), dtype=np.uint8)
+            for frame_path in frames:
+                img = cv2.imread(str(frame_path))
+                if img is None:
+                    emitter.log(f"Could not read glare frame: {frame_path}", level="warn")
+                    continue
+                one = build_glare_mask(img, threshold, dilate_px)
+                if mask.shape != one.shape:
+                    mask = np.zeros_like(one)
+                mask = cv2.bitwise_or(mask, one)
+            pct = glare_coverage_percent(mask)
+            emitter.log(
+                f"Cam {cam_id} laser {laser_id}: glare mask covers {pct:.1f}% of pixels."
+            )
+            if pct > GLARE_WARN_PERCENT:
+                emitter.log(
+                    f"Cam {cam_id} laser {laser_id}: glare mask covers {pct:.1f}% "
+                    f"(over {GLARE_WARN_PERCENT:.0f}%). Check the plate and laser angle.",
+                    level="warn",
+                )
+            saved.append(
+                save_glare_mask(
+                    cfg,
+                    int(cam_id),
+                    int(laser_id),
+                    mask,
+                    frames,
+                    threshold,
+                    dilate_px,
+                )
+            )
+    return saved
+
+
 def calibrate_intrinsics(
     cfg: Dict[str, Any],
     cam_id: int,
@@ -862,7 +1016,7 @@ def _parse_laser_folder(folder: Path) -> List[Tuple[Path, Optional[Path]]]:
 # =============================================================================
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="TriScan camera intrinsics, turntable frame, and laser plane calibration."
+        description="Camera intrinsics, turntable frame, and laser plane calibration."
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -882,6 +1036,11 @@ def main() -> None:
     p_las.add_argument("--dir", type=str, default=None, help="Folder with pose_*_laser/board images.")
     p_las.add_argument("--capture", action="store_true", help="Capture poses interactively from camera.")
     p_las.add_argument("--poses", type=int, default=4, help="Number of board poses/heights (>= 3).")
+
+    p_glare = sub.add_parser("glare", help="Capture empty-plate glare masks per camera and laser.")
+    p_glare.add_argument("--cam", type=int, choices=[1, 2, 3], default=None, help="Camera id (default: all).")
+    p_glare.add_argument("--lasers", type=str, default="1,2,3", help="Comma-separated laser ids.")
+    p_glare.add_argument("--poses", type=int, default=3, help="Frames per camera/laser.")
 
     args = parser.parse_args()
     cfg = load_config()
@@ -910,6 +1069,11 @@ def main() -> None:
             folder = resolve_project_path(args.dir) if args.dir else calib_dir / "raw" / "laser" / f"cam{args.cam}"
             pairs = _parse_laser_folder(folder)
         calibrate_laser(cfg, args.cam, pairs)
+
+    elif args.cmd == "glare":
+        cams = [args.cam] if args.cam else [1, 2, 3]
+        lasers = [int(x) for x in str(args.lasers).split(",") if x.strip()]
+        calibrate_glare(cfg, cams, lasers, poses=args.poses)
 
 
 if __name__ == "__main__":

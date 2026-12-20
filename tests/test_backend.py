@@ -12,8 +12,10 @@ How to run:
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
+import requests
 from fastapi.testclient import TestClient
 
 import backend.server as server
@@ -148,3 +150,86 @@ def test_network_falls_back_to_local_quiz(tmp_path: Path, monkeypatch) -> None:
 
     assert data["quiz_url"] == data["quiz_local_url"]
     assert data["quiz_cloud_url"] == ""
+
+
+def _temp_cfg_without_local(tmp_path: Path) -> dict:
+    source = Path(__file__).resolve().parent.parent / "config.json"
+    config_path = tmp_path / "config.json"
+    config_path.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    cfg = load_config(config_path)
+    cfg["paths"]["calib_dir"] = str(tmp_path / "calib")
+    cfg["paths"]["scans_dir"] = str(tmp_path / "scans")
+    cfg["paths"]["data_dir"] = str(tmp_path / "data")
+    cfg["paths"]["sample_ply"] = str(tmp_path / "demo.ply")
+    cfg["kiosk"]["demo_mode_default"] = True
+    cfg["server"]["trusted_ips"] = ["127.0.0.1", "testserver", "testclient"]
+    cfg["server"]["demo_step_delay_s"] = 0.001
+    return cfg
+
+
+def test_demo_scan_completes_without_config_local(tmp_path: Path, monkeypatch) -> None:
+    cfg = _temp_cfg_without_local(tmp_path)
+
+    class FailHardware:
+        def __init__(self, cfg):
+            raise AssertionError("real hardware must not be used in demo mode")
+
+    monkeypatch.setattr(server, "HardwareClient", FailHardware)
+
+    app = server.create_app(cfg)
+    with TestClient(app) as client:
+        assert client.post("/api/demo?enabled=true").status_code == 200
+        started = client.post("/api/scan/start", json={"name": "demo", "demo": True, "quick": True})
+        assert started.status_code == 200
+        assert started.json()["demo"] is True
+
+        state = {}
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            state = client.get("/api/health").json()["state"]
+            if state.get("mode") == "result":
+                break
+            time.sleep(0.02)
+
+        assert state.get("mode") == "result"
+        assert state["active_result"]["scan_name"] == "demo_cube"
+
+
+def test_websocket_error_masks_connection_error(tmp_path: Path, monkeypatch) -> None:
+    cfg = _temp_cfg(tmp_path)
+    cfg["hardware"]["wifi_password"] = "test-password"
+    cfg["hardware"]["api_secret"] = "test-api-key"
+    secret = cfg["hardware"]["api_secret"]
+
+    def fail_sweep(*args, **kwargs):
+        raise requests.ConnectionError(
+            f"connection failed for http://192.168.4.1/status?key={secret}"
+        )
+
+    class FakeHardware:
+        def __init__(self, cfg):
+            pass
+
+        def configure_turntable(self, hspr):
+            pass
+
+        def all_off(self):
+            pass
+
+    monkeypatch.setattr(server, "HardwareClient", FakeHardware)
+    monkeypatch.setattr(server, "capture_turntable_sweep", fail_sweep)
+
+    app = server.create_app(cfg)
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            snapshot = ws.receive_json()
+            assert snapshot["type"] == "state_snapshot"
+
+            started = client.post("/api/calibration/1/turntable")
+            assert started.status_code == 200
+
+            message = ws.receive_json()
+            encoded = json.dumps(message)
+            assert message["type"] == "error"
+            assert secret not in encoded
+            assert "key=***" in encoded

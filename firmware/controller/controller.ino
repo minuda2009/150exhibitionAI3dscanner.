@@ -5,8 +5,9 @@
  *   Runs on the ESP32-WROOM-32 DevKit controller inside the 3D scanner.
  *   Creates the "Scanner3D" Wi-Fi Access Point (192.168.4.1) and exposes a
  *   plain-text HTTP API to rotate the turntable one-direction only, switch the
- *   3 red line lasers (GPIO 16, 17, 18), and switch the 24V white LED relay
- *   (GPIO 19).
+ *   3 red line lasers (GPIO 16, 17, 18), and switch a 5V relay on GPIO 19
+ *   for a 5V USB LED lamp. A door switch on GPIO 32 cuts the lasers and stops
+ *   a move without releasing the stepper coils.
  *
  * How to run:
  *   1. Open in Arduino IDE (ESP32 Arduino Core 2.x or 3.x).
@@ -15,15 +16,15 @@
  *
  * Example commands (once connected to Scanner3D Wi-Fi):
  *   curl http://192.168.4.1/ping
- *   curl "http://192.168.4.1/status?key=triscan-local-key"
- *   curl "http://192.168.4.1/goto?deg=90&key=triscan-local-key"
- *   curl "http://192.168.4.1/step?deg=2&seq=1&key=triscan-local-key"
- *   curl "http://192.168.4.1/config?hspr=57567.4124&key=triscan-local-key"
- *   curl "http://192.168.4.1/laser?id=1&on=1&key=triscan-local-key"
- *   curl "http://192.168.4.1/lights?on=1&key=triscan-local-key"
- *   curl "http://192.168.4.1/zero?key=triscan-local-key"
- *   curl "http://192.168.4.1/release?key=triscan-local-key"
- *   curl "http://192.168.4.1/all_off?key=triscan-local-key"
+ *   curl "http://192.168.4.1/status?key=<key>"
+ *   curl "http://192.168.4.1/goto?deg=90&key=<key>"
+ *   curl "http://192.168.4.1/step?deg=2&seq=1&key=<key>"
+ *   curl "http://192.168.4.1/config?hspr=57567.4124&key=<key>"
+ *   curl "http://192.168.4.1/laser?id=1&on=1&key=<key>"
+ *   curl "http://192.168.4.1/lights?on=1&key=<key>"
+ *   curl "http://192.168.4.1/zero?key=<key>"
+ *   curl "http://192.168.4.1/release?key=<key>"
+ *   curl "http://192.168.4.1/all_off?key=<key>"
  */
 
 #include <WiFi.h>
@@ -31,15 +32,27 @@
 #include <math.h>
 #include <esp_system.h>
 
+#if __has_include("../secrets.h")
+#include "../secrets.h"
+#else
+#error "Missing firmware/secrets.h. Copy firmware/secrets.example.h to firmware/secrets.h and fill in WIFI_PASSWORD and API_KEY."
+#endif
+
+constexpr bool is_change_me(const char* value, int index = 0) {
+  return index == 9 ? value[index] == '\0'
+                    : value[index] == "CHANGE_ME"[index] && is_change_me(value, index + 1);
+}
+static_assert(sizeof(WIFI_PASSWORD) - 1 >= 8, "WIFI_PASSWORD must be at least 8 characters (WPA2 minimum).");
+static_assert(sizeof(WIFI_PASSWORD) != sizeof("CHANGE_ME") || !is_change_me(WIFI_PASSWORD),
+              "WIFI_PASSWORD is still CHANGE_ME; set it in firmware/secrets.h.");
+
 // ============================================================================
 // Configuration constants (hardware fixed per project spec)
 // ============================================================================
-const char* AP_SSID = "Scanner3D";
-const char* AP_PASS = "scan12345";
-const char* API_KEY = "triscan-local-key"; // Must match hardware.api_secret in config.json
+const char* AP_SSID = WIFI_SSID;
 const int AP_CHANNEL = 1;
-// Allow up to 8 clients: 3 ESP32-CAMs + 1 laptop + 1-2 booth quiz devices.
-const int AP_MAX_CLIENTS = 8;
+// 5 clients: 3 cameras + laptop = 4, 1 spare. Visitors use mobile data for the quiz.
+const int AP_MAX_CLIENTS = 5;
 
 const unsigned long WATCHDOG_TIMEOUT_MS = 30000UL;
 
@@ -70,10 +83,17 @@ const unsigned long SETTLE_MS = 500;
 // 3x 5 mW 650 nm line lasers switched by transistors (HIGH = on)
 const int LASER_PINS[3] = {16, 17, 18};
 
-// 6x 24V white LEDs switched via 1-channel 5V relay module on GPIO 19.
+// 5V relay on GPIO 19 switches a 5V USB LED lamp.
 // Change to LOW if using an active-low relay board.
 const int LIGHTS_PIN = 19;
 const int LIGHTS_ACTIVE_LEVEL = HIGH;
+
+// Door sense on GPIO 32. The divider senses the switched laser 5 V line:
+// switched laser 5 V -> 10k -> GPIO32 -> 20k -> GND. About 3.3 V when shut.
+// No internal pull-up. If the switch wire breaks or is unplugged, the 20k
+// pulls GPIO32 LOW, so a fault reads door open.
+const int DOOR_PIN = 32;
+const unsigned long DOOR_SHUT_DEBOUNCE_MS = 50;
 
 // 8-step half-step drive table for 28BYJ-48
 const uint8_t HALFSTEP_SEQ[8][4] = {
@@ -110,6 +130,8 @@ bool laserState[3] = {false, false, false};
 bool lightsOn = false;
 bool coilsEnergized = false;
 bool moveInProgress = false;
+bool doorOpen = false;
+unsigned long lastDoorHighMs = 0;
 unsigned long lastCommandMs = 0;
 
 // ============================================================================
@@ -132,27 +154,66 @@ void releaseStepperCoils() {
   coilsEnergized = false;
 }
 
-void stepForwardHalfSteps(long count) {
+void setLaser(int idx0Based, bool on) {
+  laserState[idx0Based] = on;
+  digitalWrite(LASER_PINS[idx0Based], on ? HIGH : LOW);
+}
+
+void allLasersOff() {
+  for (int i = 0; i < 3; i++) {
+    setLaser(i, false);
+  }
+}
+
+void serviceDoor() {
+  bool high = digitalRead(DOOR_PIN) == HIGH;
+  if (!high) {
+    if (!doorOpen) {
+      doorOpen = true;
+      allLasersOff();
+    }
+    lastDoorHighMs = 0;
+    return;
+  }
+  if (doorOpen) {
+    if (lastDoorHighMs == 0) {
+      lastDoorHighMs = millis();
+    } else if (millis() - lastDoorHighMs >= DOOR_SHUT_DEBOUNCE_MS) {
+      doorOpen = false;
+      lastDoorHighMs = 0;
+    }
+  }
+}
+
+long stepForwardHalfSteps(long count) {
   if (count > 0) {
     coilsEnergized = true;
     moveInProgress = true;
   }
+  long done = 0;
+  serviceDoor();
   for (long s = 0; s < count; s++) {
+    // Check every 8 half-steps: 8 x 1.5 ms = 12 ms, inside the 20 ms limit.
+    if ((s & 0x07) == 0) {
+      serviceDoor();
+      if (doorOpen) break;
+    }
     seqIndex = (seqIndex + 1) % 8;
     writeStepperPhase(seqIndex);
+    currentHalfSteps++;
+    done++;
     delayMicroseconds(STEP_DELAY_US);
     // Feed watchdog and keep Wi-Fi stack responsive during longer moves.
     if ((s & 0x3F) == 0) {
       yield();
     }
   }
-  currentHalfSteps += count;
+  if (doorOpen) {
+    // Hold the coils and keep the counter on the steps actually taken.
+    targetAngleDeg = getCurrentAngleDeg();
+  }
   moveInProgress = false;
-}
-
-void setLaser(int idx0Based, bool on) {
-  laserState[idx0Based] = on;
-  digitalWrite(LASER_PINS[idx0Based], on ? HIGH : LOW);
+  return done;
 }
 
 void setLights(bool on) {
@@ -162,9 +223,7 @@ void setLights(bool on) {
 }
 
 void allOffAndRelease() {
-  for (int i = 0; i < 3; i++) {
-    setLaser(i, false);
-  }
+  allLasersOff();
   setLights(false);
   releaseStepperCoils();
 }
@@ -187,11 +246,11 @@ void handlePing() {
 
 void handleStatus() {
   if (!isAuthorized()) return;
-  char buf[192];
+  char buf[256];
   snprintf(
     buf,
     sizeof(buf),
-    "angle=%.2f lasers=%d,%d,%d lights=%d halfsteps=%ld target=%.4f hspr=%.4f boot=%08lx reset=%d uptime_ms=%lu",
+    "angle=%.2f lasers=%d,%d,%d lights=%d halfsteps=%ld target=%.4f hspr=%.4f boot=%08lx reset=%d uptime_ms=%lu door_open=%d coils=%d",
     getCurrentAngleDeg(),
     laserState[0] ? 1 : 0,
     laserState[1] ? 1 : 0,
@@ -202,7 +261,9 @@ void handleStatus() {
     halfstepsPerPlateRev,
     (unsigned long)bootId,
     (int)resetReason,
-    (unsigned long)millis()
+    (unsigned long)millis(),
+    doorOpen ? 1 : 0,
+    coilsEnergized ? 1 : 0
   );
   server.send(200, "text/plain", buf);
 }
@@ -218,6 +279,10 @@ void handleStep() {
   // Turntable moves forward only and is clamped to 0 < deg <= 45 per command.
   if (stepDeg <= 0.0 || stepDeg > 45.0) {
     server.send(400, "text/plain", "error deg must satisfy 0 < deg <= 45");
+    return;
+  }
+  if (doorOpen) {
+    server.send(409, "text/plain", "error 409 door open");
     return;
   }
 
@@ -241,6 +306,10 @@ void handleStep() {
 
   if (deltaSteps > 0) {
     stepForwardHalfSteps(deltaSteps);
+  }
+  if (doorOpen) {
+    server.send(409, "text/plain", "error 409 door open");
+    return;
   }
 
   // Wait for acrylic plate vibration to settle before cameras shoot.
@@ -278,10 +347,18 @@ void handleGoto() {
     server.send(400, "text/plain", "error target is behind current angle");
     return;
   }
+  if (doorOpen) {
+    server.send(409, "text/plain", "error 409 door open");
+    return;
+  }
 
   targetAngleDeg = targetDeg;
   if (deltaSteps > 0) {
     stepForwardHalfSteps(deltaSteps);
+  }
+  if (doorOpen) {
+    server.send(409, "text/plain", "error 409 door open");
+    return;
   }
 
   delay(SETTLE_MS);
@@ -335,6 +412,10 @@ void handleLaser() {
   }
 
   bool on = (onVal == 1);
+  if (on && doorOpen) {
+    server.send(409, "text/plain", "error 409 door open");
+    return;
+  }
   if (id == 0) {
     for (int i = 0; i < 3; i++) {
       setLaser(i, on);
@@ -412,10 +493,17 @@ void setup() {
   pinMode(LIGHTS_PIN, OUTPUT);
   setLights(false);
 
+  pinMode(DOOR_PIN, INPUT);
+  doorOpen = digitalRead(DOOR_PIN) == LOW;
+  lastDoorHighMs = doorOpen ? 0 : millis();
+  if (doorOpen) {
+    allLasersOff();
+  }
+
   WiFi.mode(WIFI_AP);
   WiFi.setSleep(false);
   WiFi.softAPConfig(AP_IP, AP_GATEWAY, AP_SUBNET);
-  bool apOk = WiFi.softAP(AP_SSID, AP_PASS, AP_CHANNEL, 0, AP_MAX_CLIENTS);
+  bool apOk = WiFi.softAP(AP_SSID, WIFI_PASSWORD, AP_CHANNEL, 1, AP_MAX_CLIENTS);
 
   // esp_random() is only truly random once the radio is running, so seed after softAP().
   bootId = esp_random();
@@ -443,7 +531,9 @@ void setup() {
 }
 
 void loop() {
+  serviceDoor();
   server.handleClient();
+  serviceDoor();
 
   bool anyActive = laserState[0] || laserState[1] || laserState[2] || lightsOn || coilsEnergized;
   if (anyActive && (millis() - lastCommandMs >= WATCHDOG_TIMEOUT_MS)) {

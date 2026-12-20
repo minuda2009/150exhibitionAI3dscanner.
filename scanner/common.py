@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import socket
 import time
 import urllib.parse
@@ -36,6 +37,35 @@ import requests
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = ROOT_DIR / "config.json"
+REAL_HARDWARE_SECRETS_ERROR = (
+    "Set wifi_password and api_secret in config.local.json (see README)."
+)
+
+
+class DoorOpenError(RuntimeError):
+    """Controller refused a motion/laser command because the door is open."""
+
+
+def require_hardware_secrets(cfg: Dict[str, Any]) -> None:
+    """Refuse real-hardware use until the local secret file is configured."""
+    hw = cfg.get("hardware", {})
+    for field in ("wifi_password", "api_secret"):
+        value = str(hw.get(field) or "").strip()
+        if not value or value == "CHANGE_ME":
+            raise RuntimeError(REAL_HARDWARE_SECRETS_ERROR)
+
+
+def mask_secrets(text: str, cfg: Optional[Dict[str, Any]] = None) -> str:
+    """Replace configured secrets and any key= query value with ***."""
+    masked = str(text)
+    hw = (cfg or {}).get("hardware", {})
+    for field in ("api_secret", "wifi_password"):
+        value = str(hw.get(field) or "")
+        if not value:
+            continue
+        masked = masked.replace(value, "***")
+        masked = masked.replace(urllib.parse.quote(value, safe=""), "***")
+    return re.sub(r"([?&]key=)[^&\s]+", r"\1***", masked)
 
 
 # =============================================================================
@@ -163,16 +193,75 @@ def save_calib(cfg: Dict[str, Any], cam_id: int, data: Dict[str, Any]) -> Path:
     return path
 
 
+def glare_dir(cfg: Dict[str, Any]) -> Path:
+    """Folder for per-camera, per-laser empty-plate glare masks."""
+    path = calib_file_path(cfg, 1).parent / "glare"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def glare_mask_path(cfg: Dict[str, Any], cam_id: int, laser_id: int) -> Path:
+    return glare_dir(cfg) / f"cam{int(cam_id)}_laser{int(laser_id)}.png"
+
+
+def glare_meta_path(cfg: Dict[str, Any], cam_id: int, laser_id: int) -> Path:
+    return glare_dir(cfg) / f"cam{int(cam_id)}_laser{int(laser_id)}.json"
+
+
+def load_glare_mask(cfg: Dict[str, Any], cam_id: int, laser_id: int) -> Optional[np.ndarray]:
+    path = glare_mask_path(cfg, cam_id, laser_id)
+    if not path.exists():
+        return None
+    return cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+
+
+def load_glare_meta(cfg: Dict[str, Any], cam_id: int, laser_id: int) -> Dict[str, Any]:
+    path = glare_meta_path(cfg, cam_id, laser_id)
+    if not path.exists():
+        return {}
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def glare_mask_is_stale(cfg: Dict[str, Any], cam_id: int, laser_id: int) -> bool:
+    """True when calib/cam<N>.json is newer than the saved glare mask."""
+    calib_path = calib_file_path(cfg, cam_id)
+    if not calib_path.exists():
+        return False
+    mask_path = glare_mask_path(cfg, cam_id, laser_id)
+    if not mask_path.exists():
+        return False
+    meta = load_glare_meta(cfg, cam_id, laser_id)
+    try:
+        stamp_ns = int(meta.get("calib_mtime_ns", mask_path.stat().st_mtime_ns))
+    except (TypeError, ValueError, OSError):
+        stamp_ns = mask_path.stat().st_mtime_ns
+    return calib_path.stat().st_mtime_ns > stamp_ns
+
+
 # =============================================================================
 # Event emitter (shared between CLI runs and live FastAPI WebSocket stream)
 # =============================================================================
 class EventEmitter:
     """Forwards progress/status events to UI callbacks or prints to console."""
 
-    def __init__(self, callback: Optional[Callable[[str, Dict[str, Any]], None]] = None):
+    def __init__(
+        self,
+        callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        redact: Optional[Callable[[str], str]] = None,
+    ):
         self.callback = callback
+        self.redact = redact or (lambda text: text)
 
     def emit(self, event_type: str, **payload: Any) -> None:
+        if event_type in ("log", "error", "progress"):
+            payload = {
+                key: self.redact(str(value)) if key in ("message", "status", "fix") else value
+                for key, value in payload.items()
+            }
         if self.callback is not None:
             self.callback(event_type, payload)
         elif event_type in ("log", "error", "progress"):
@@ -245,12 +334,15 @@ class ControllerStatus:
     boot: Optional[str] = None
     reset_reason: Optional[int] = None
     uptime_ms: Optional[int] = None
+    door_open: bool = False
+    coils_energized: Optional[bool] = None
 
 
 class HardwareClient:
     """Talks to the ESP32 controller and 3 ESP32-CAMs over Scanner3D Wi-Fi."""
 
     def __init__(self, cfg: Dict[str, Any]):
+        require_hardware_secrets(cfg)
         self.cfg = cfg
         hw = cfg["hardware"]
         self.controller_base = f"http://{hw['controller_ip']}:{hw['controller_port']}"
@@ -262,6 +354,9 @@ class HardwareClient:
         self.session = requests.Session()
         self._boot_id: Optional[str] = None
         self._legacy_warned = False
+
+    def _redact(self, value: Any) -> str:
+        return mask_secrets(str(value), self.cfg)
 
     def _controller_url(self, path_and_query: str) -> str:
         url = f"{self.controller_base}{path_and_query}"
@@ -290,16 +385,18 @@ class HardwareClient:
                         body = ""
                 if status == 403:
                     raise RuntimeError(
-                        "Controller refused the command (403): hardware.api_secret in config.json "
-                        "does not match API_KEY in controller.ino. Make them identical and re-flash."
+                        "Controller refused the command (403): hardware.api_secret in config.local.json "
+                        "does not match API_KEY in firmware/secrets.h. Make them identical and re-flash."
                     ) from exc
                 if status == 404:
                     raise RuntimeError(
-                        f"Controller does not support this command (404): {url}. "
+                        f"Controller does not support this command (404): {self._redact(url)}. "
                         "Re-flash the current controller.ino."
                     ) from exc
+                if status == 409 and "door open" in body.lower():
+                    raise DoorOpenError(body or "error 409 door open") from exc
                 if status in (400, 409):
-                    detail = body or url
+                    detail = self._redact(body or url)
                     raise RuntimeError(
                         f"Controller rejected the request ({status}): {detail}. "
                         "If the motor coils are energised, release the motor and retry."
@@ -307,7 +404,8 @@ class HardwareClient:
                 if attempt < self.retries:
                     time.sleep(self.retry_delay_s)
         raise RuntimeError(
-            f"Request failed after {self.retries} tries: {url} ({last_err}). "
+            f"Request failed after {self.retries} tries: {self._redact(url)} "
+            f"({self._redact(last_err)}). "
             "Check that laptop Wi-Fi is connected to Scanner3D (192.168.4.2) and ESP32 power is on."
         )
 
@@ -334,6 +432,9 @@ class HardwareClient:
         boot = parts.get("boot") or None
         reset_reason = self._opt_int(parts.get("reset"))
         uptime_ms = self._opt_int(parts.get("uptime_ms"))
+        door_open = parts.get("door_open", "0") == "1"
+        coils_raw = parts.get("coils")
+        coils_energized = None if coils_raw is None else coils_raw == "1"
         return ControllerStatus(
             angle_deg=angle_deg,
             lasers=(laser_bits[0], laser_bits[1], laser_bits[2]),
@@ -344,6 +445,8 @@ class HardwareClient:
             boot=boot,
             reset_reason=reset_reason,
             uptime_ms=uptime_ms,
+            door_open=door_open,
+            coils_energized=coils_energized,
         )
 
     @staticmethod
@@ -441,26 +544,28 @@ class HardwareClient:
         try:
             resp = self.session.get(url, timeout=timeout_s)
         except Exception as exc:
-            raise _MoveReplyLost(str(exc)) from exc
+            raise _MoveReplyLost(self._redact(exc)) from exc
 
         if resp.status_code == 404:
             raise _LegacyFirmware()
         if resp.status_code == 403:
             raise RuntimeError(
-                "Controller refused the move (403): hardware.api_secret in config.json "
-                "does not match API_KEY in controller.ino. Make them identical and re-flash."
+                "Controller refused the move (403): hardware.api_secret in config.local.json "
+                "does not match API_KEY in firmware/secrets.h. Make them identical and re-flash."
             )
+        if resp.status_code == 409 and "door open" in resp.text.lower():
+            raise DoorOpenError(resp.text.strip() or "error 409 door open")
         if resp.status_code == 400:
-            raise RuntimeError(f"Controller rejected the move (400): {resp.text.strip()}")
+            raise RuntimeError(f"Controller rejected the move (400): {self._redact(resp.text.strip())}")
         try:
             resp.raise_for_status()
         except Exception as exc:
-            raise _MoveReplyLost(str(exc)) from exc
+            raise _MoveReplyLost(self._redact(exc)) from exc
 
         try:
             self._parse_done(resp.text.strip())
         except Exception as exc:
-            raise _MoveReplyLost(str(exc)) from exc
+            raise _MoveReplyLost(self._redact(exc)) from exc
 
         # Confirm where the plate actually stopped, and catch a restart before the next frame.
         try:
@@ -506,7 +611,7 @@ class HardwareClient:
         measured = "unknown" if last_angle is None else f"{last_angle:.2f} deg"
         raise RuntimeError(
             f"Turntable did not reach {target_deg:.2f} deg after a lost reply "
-            f"(last measured {measured}, cause: {cause}). "
+            f"(last measured {measured}, cause: {self._redact(cause)}). "
             "Check the 5 V supply and the O-ring drive, then restart the scan."
         )
 
@@ -524,13 +629,15 @@ class HardwareClient:
 
         if resp.status_code == 403:
             raise RuntimeError(
-                "Controller refused the move (403): hardware.api_secret in config.json "
-                "does not match API_KEY in controller.ino."
+                "Controller refused the move (403): hardware.api_secret in config.local.json "
+                "does not match API_KEY in firmware/secrets.h."
             )
         if resp.status_code == 400:
-            raise RuntimeError(f"Controller rejected the move (400): {resp.text.strip()}")
+            raise RuntimeError(f"Controller rejected the move (400): {self._redact(resp.text.strip())}")
         if resp.status_code != 200:
-            raise RuntimeError(f"Controller replied {resp.status_code}: {resp.text.strip()}")
+            raise RuntimeError(
+                f"Controller replied {resp.status_code}: {self._redact(resp.text.strip())}"
+            )
         return self._parse_done(resp.text.strip())
 
     def _legacy_after_lost_reply(
@@ -540,7 +647,7 @@ class HardwareClient:
             status = self.get_status()
         except Exception as exc:
             raise RuntimeError(
-                f"Lost contact with the controller during a move ({cause})."
+                f"Lost contact with the controller during a move ({self._redact(cause)})."
             ) from exc
         self._check_boot(status)
         after_deg = self._angle_from_status(status)
@@ -556,10 +663,12 @@ class HardwareClient:
         try:
             resp = self.session.get(url, timeout=timeout_s)
             if resp.status_code != 200:
-                raise RuntimeError(f"Controller replied {resp.status_code}: {resp.text.strip()}")
+                raise RuntimeError(
+                    f"Controller replied {resp.status_code}: {self._redact(resp.text.strip())}"
+                )
             return self._parse_done(resp.text.strip())
         except Exception as exc:
-            raise RuntimeError(f"Controller did not move ({exc}).") from exc
+            raise RuntimeError(f"Controller did not move ({self._redact(exc)}).") from exc
 
     @staticmethod
     def _parse_done(text: str) -> float:
@@ -631,21 +740,28 @@ class HardwareClient:
         cam = get_camera_cfg(self.cfg, cam_id)
         return f"http://{cam['ip']}"
 
+    def _cam_url(self, cam_id: int, path: str) -> str:
+        url = f"{self._cam_base(cam_id)}{path}"
+        if self.api_secret and not path.startswith("/ping"):
+            sep = "&" if "?" in path else "?"
+            url = f"{url}{sep}key={urllib.parse.quote(self.api_secret, safe='')}"
+        return url
+
     def ping_camera(self, cam_id: int) -> bool:
         try:
-            resp = self.session.get(f"{self._cam_base(cam_id)}/ping", timeout=2.0)
+            resp = self.session.get(self._cam_url(cam_id, "/ping"), timeout=2.0)
             return resp.status_code == 200 and "pong" in resp.text.lower()
         except Exception:
             return False
 
     def lock_camera(self, cam_id: int) -> None:
-        self._get_text(f"{self._cam_base(cam_id)}/lock")
+        self._get_text(self._cam_url(cam_id, "/lock"))
 
     def unlock_camera(self, cam_id: int) -> None:
-        self._get_text(f"{self._cam_base(cam_id)}/unlock")
+        self._get_text(self._cam_url(cam_id, "/unlock"))
 
     def capture_jpeg(self, cam_id: int) -> bytes:
-        url = f"{self._cam_base(cam_id)}/capture"
+        url = self._cam_url(cam_id, "/capture")
         last_err: Optional[Exception] = None
         for attempt in range(1, self.retries + 1):
             try:
@@ -660,15 +776,18 @@ class HardwareClient:
                 status = getattr(getattr(exc, "response", None), "status_code", None)
                 if status == 403:
                     raise RuntimeError(
-                        "Controller refused the command (403): hardware.api_secret in config.json "
-                        "does not match API_KEY in controller.ino. Make them identical and re-flash."
+                        "Controller refused the command (403): hardware.api_secret in config.local.json "
+                        "does not match API_KEY in firmware/secrets.h. Make them identical and re-flash."
                     ) from exc
                 if status == 400:
-                    raise RuntimeError(f"Controller rejected the request (400): {url}") from exc
+                    raise RuntimeError(
+                        f"Controller rejected the request (400): {self._redact(url)}"
+                    ) from exc
                 if attempt < self.retries:
                     time.sleep(self.retry_delay_s)
         raise RuntimeError(
-            f"Camera {cam_id} capture failed after {self.retries} tries ({last_err}). "
+            f"Camera {cam_id} capture failed after {self.retries} tries "
+            f"({self._redact(last_err)}). "
             f"Check power and Wi-Fi signal on cam{cam_id} ({self._cam_base(cam_id)})."
         )
 

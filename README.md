@@ -1,30 +1,31 @@
-# TriScan 3D Scanner — Dual-Method (Laser + Open-Weight AI) Project Guide
+# 3D Scanner — Dual-Method (Laser + Open-Weight AI) Project Guide
 
-TriScan is a benchtop 3D scanner built around a **clear 250 mm acrylic turntable**, **3 × ESP32-CAM cameras**, **3 × red line lasers**, **6 × 24V white LEDs**, and an **ESP32-WROOM-32 controller** running its own Wi-Fi network (`Scanner3D`).
+This is a benchtop 3D scanner built around a **clear 250 mm acrylic turntable**, **3 × ESP32-CAM cameras**, **3 × red line lasers**, a **5V USB LED lamp**, and an **ESP32-WROOM-32 controller** running its own Wi-Fi network (`Scanner3D`).
 
 1. **Laser round (dark room / lights OFF):** Triangulates exact **millimetre** coordinates on the top, sides, and bottom through the clear plate.
-2. **Photo round (24V LEDs ON):** Takes lit 360° photos for **SAM 2** cutout and **open-weight AI** (TRELLIS / TripoSR via Hugging Face Space, or Colab backup) to build missing/occluded surfaces.
+2. **Photo round (LED lamp ON):** Takes lit 360° photos for **SAM 2** cutout and **open-weight AI** (TRELLIS / TripoSR via Hugging Face Space, or Colab backup) to build missing/occluded surfaces.
 3. **Merge:** Scales and aligns the AI mesh onto the true-mm laser point cloud and exports a 3D-printable `final.stl` (or falls back cleanly to a laser-only STL if offline).
 
 ---
 
 ## 1. Hardware Wiring Table
 
-> **Power rule:** Keep electronics (**5V 3A** supply) and the 6 white LEDs (**separate 24V adapter**) on their own power rails. The 5V relay module on **GPIO 19** only switches the 24V LED loop.
+> **Power rule:** Keep the electronics on the **5V 3A** supply. The 5V relay module on **GPIO 19** switches a **5V USB LED lamp**.
 
 | Component | ESP32-WROOM-32 Pin | Power / Notes |
 | --- | --- | --- |
 | **Stepper ULN2003 IN1–IN4** (28BYJ-48, 21 mm wheel on 250 mm plate) | `GPIO 25, 26, 27, 14` | **5V 3A** rail + shared GND |
-| **Laser 1** (Top camera `+38°`) via transistor | `GPIO 16` | **5V 3A** rail + resistor/transistor (`HIGH` = ON) |
+| **Laser 1** (Top camera `+55°`) via transistor | `GPIO 16` | **5V 3A** rail + resistor/transistor (`HIGH` = ON) |
 | **Laser 2** (Side camera `0°`) via transistor | `GPIO 17` | **5V 3A** rail + resistor/transistor (`HIGH` = ON) |
 | **Laser 3** (Bottom camera `-32°`) via transistor | `GPIO 18` | **5V 3A** rail + resistor/transistor (`HIGH` = ON) |
-| **1-Ch 5V Relay Module IN** (switches **6 × 24V white LEDs**) | `GPIO 19` | Coil on **5V 3A**; Relay `COM` & `NO` switch **separate 24V adapter** |
+| **1-Ch 5V Relay Module IN** (switches **5V USB LED lamp**) | `GPIO 19` | Coil on **5V 3A**; Relay `COM` & `NO` switch the lamp supply |
+| **Door sense divider** | `GPIO 32` | Switched laser **5V** -> **10 kΩ** -> `GPIO 32` -> **20 kΩ** -> **GND**. About **3.3 V** when shut. **No internal pull-up.** Wire break or unplug reads **LOW = open**. |
 
 ### Camera Static IPs (`firmware/camera/camera.ino`)
 
 | Camera | `CAM_ID` | Mounting Angle | Static IP | Board Face during Turntable Calib |
 | --- | --- | --- | --- | --- |
-| Cam 1 (Top) | `1` | `+38°` looking down | `192.168.4.11` | **Face-UP** |
+| Cam 1 (Top) | `1` | `+55°` looking down | `192.168.4.11` | **Face-UP** |
 | Cam 2 (Side) | `2` | `0°` horizontal | `192.168.4.12` | **Standing upright**, facing Cam 2 |
 | Cam 3 (Bottom) | `3` | `-32°` looking up through acrylic | `192.168.4.13` | **Small board, face-DOWN** |
 
@@ -34,12 +35,14 @@ TriScan is a benchtop 3D scanner built around a **clear 250 mm acrylic turntable
 
 1. Install **ESP32 by Espressif Systems** in Arduino IDE Boards Manager.
 2. Flash **`firmware/controller/controller.ino`** to the **ESP32-WROOM-32** (`Board: ESP32 Dev Module`).
-   - It creates Wi-Fi AP **`Scanner3D`** (password **`scan12345`**) at **`192.168.4.1`**.
-   - Hardware control commands require `?key=<secret>` matching `hardware.api_secret` in `config.json` (default `"triscan-local-key"`), and a built-in **30 s safety watchdog** automatically switches all lasers and LEDs OFF and releases the motor if no command arrives for 30 s.
+   - It creates a **hidden** Wi-Fi AP **`Scanner3D`** at **`192.168.4.1`**, limited to **5 clients**: 3 cameras + laptop = 4, 1 spare. Visitors use mobile data for the quiz, not this AP.
+   - Copy `firmware/secrets.example.h` to `firmware/secrets.h` and set `WIFI_PASSWORD` (at least 8 characters) and `API_KEY`. The build stops with a clear error if `firmware/secrets.h` is missing or the password is too short/placeholder. Never commit `firmware/secrets.h`.
+   - Hardware control commands require `?key=<secret>` matching `hardware.api_secret` in `config.local.json`, and a built-in **30 s safety watchdog** automatically switches all lasers and LEDs OFF and releases the motor if no command arrives for 30 s.
    - The laptop sends the measured turntable scale with `/config?hspr=...` at start-up and before each scan. Re-flash this sketch after updating the software: `/config` is refused while the motor coils are energised or a move is running, so the backend releases the motor first and then re-zeroes the plate.
    - If your 5V relay board is active-low, change `LIGHTS_ACTIVE_LEVEL = LOW;` near the top of `controller.ino`.
 3. Flash **`firmware/camera/camera.ino`** three times to the three **ESP32-CAM (AI-Thinker)** boards:
    - Before each upload, edit `#define CAM_ID 1`, then `2`, then `3`.
+   - Copy `firmware/secrets.example.h` to `firmware/secrets.h` once, with the same `WIFI_PASSWORD` and `API_KEY` as the controller. Never commit it.
    - Select `Board: AI Thinker ESP32-CAM`, enable `PSRAM: Enabled`.
    - Connect `GPIO 0` to `GND` while uploading, then remove the jumper and press Reset.
 
@@ -49,8 +52,10 @@ TriScan is a benchtop 3D scanner built around a **clear 250 mm acrylic turntable
 
 The scanner's `Scanner3D` Wi-Fi has **no internet**. Your laptop uses two connections at the same time:
 
-1. **Wi-Fi (`Scanner3D`) -> Hardware & Visitor Quiz phones:**
-   - Connect Windows Wi-Fi to **`Scanner3D`** (password `scan12345`).
+1. **Wi-Fi (`Scanner3D`) -> Hardware only:**
+   - Windows does not list hidden networks by default. Open **Settings -> Network & internet -> Wi-Fi -> Manage known networks -> Add a network**, or choose **Hidden network**.
+   - Enter SSID **`Scanner3D`**, security **WPA2-Personal**, and the password from `hardware.wifi_password` in `config.local.json`.
+   - Tick **Connect even if this network is not broadcasting** so Windows keeps the hidden connection.
    - Open **Settings -> Network & internet -> Wi-Fi -> Hardware properties -> IP assignment -> Edit -> Manual (IPv4)**:
      - **IP address:** `192.168.4.2`
      - **Subnet mask:** `255.255.255.0`
@@ -65,9 +70,11 @@ The scanner's `Scanner3D` Wi-Fi has **no internet**. Your laptop uses two connec
    - Internet reachable (`1.1.1.1:443`)?
    - Which adapter is carrying internet?
 
-### Exhibition Quiz Devices (1–2 Booth Phones / Tablets)
+### Exhibition Quiz Devices
 
-Because the ESP32 `Scanner3D` access point has an **8-device Wi-Fi limit** (3 ESP32-CAMs + 1 scanner laptop already use 4 slots), run the exhibition quiz on **1–2 team-owned phones or tablets** placed at the booth rather than having dozens of visitors join `Scanner3D`. Connect those 1–2 booth devices to `Scanner3D` and scan the QR code (`http://192.168.4.2:8000/quiz`) on the Visitor display.
+The ESP32 `Scanner3D` access point has a **5-client limit**: 3 ESP32-CAMs + 1 scanner laptop = 4, with 1 spare. Visitors use **mobile data** for the quiz and do not join `Scanner3D`.
+
+See [`quiz-web/README.md`](quiz-web/README.md) for quiz setup, Upstash, Vercel environment-variable names, deploy, and operator token handling. Run the two team drills on Preview only; Production is read-only on the day. See [`docs/quiz-day-of-drills.md`](docs/quiz-day-of-drills.md).
 
 ### Hardware & Route Security
 
@@ -158,6 +165,12 @@ Target RMS < 0.5 mm.
 
 **Camera alignment (automatic):** each camera's calibration has its own "forward" direction. After the first scan, the software rotates cameras 1 and 3 about the turntable axis to line up with camera 2, and saves the offset (`yaw_offset_deg` in `calib/camN.json`). For the best result, make the **first scan an object that is not round** (e.g. a small box), so the cameras can line up unambiguously.
 
+**Step D — Empty-plate glare masks:** remove the object, close the door, then run:
+```bash
+python -m scanner.calibrate glare
+```
+The command captures each camera with one laser at a time on the empty plate. It follows the same laser rules: door shut, one laser at a time, watchdog active, and all-off on exit or error. It reuses the existing laser-line threshold `processing.laser_red_only_threshold` and the existing mask dilation `processing.mask_dilate_px`; there are no separate glare settings. Masks are saved per camera and per laser as `calib/glare/camN_laserM.png`, with a `.json` sidecar stamped in Asia/Colombo time. Scans load the matching mask and ignore those pixels. The log prints the masked percentage for each camera and warns above **15%**. Recapture the masks after any camera, laser, or plate change.
+
 ---
 
 ## 7. Running a Scan & Processing (Automatic AI + Offline Backup)
@@ -168,8 +181,8 @@ Target RMS < 0.5 mm.
   2. Click **Start Scan** (`2°` Full or `4°` Quick).
   3. Click **1. Masks (SAM 2)** -> **2. Laser Cloud (mm)** -> **3. Keyframes** -> **4. Auto AI + Merge**:
      - The backend picks the **sharpest, best-lit masked side keyframe** (highest Laplacian variance) and sends it automatically to Hugging Face Space (`TRELLIS`, falling back to `TripoSR`) via `gradio_client`.
-     - **Quality gate:** TriScan scales by height ratio, scores `6 × 24 = 144` initial orientations on ~2,000 points, and runs Open3D ICP with scaling on the best 5. If `fitness < 0.3`, `RMSE > 5 mm`, or scale drifts by `> ±15%`, it rejects the AI fit and falls back to the verified laser-only STL (`"low_confidence": true`).
-     - **Offline / Space Busy?** TriScan **never blocks**: it skips AI, finishes with a **laser-only `final.stl`**, prints a warning, and lets you click **Retry AI** whenever internet returns.
+     - **Quality gate:** The scanner scales by height ratio, scores `6 × 24 = 144` initial orientations on ~2,000 points, and runs Open3D ICP with scaling on the best 5. If `fitness < 0.3`, `RMSE > 5 mm`, or scale drifts by `> ±15%`, it rejects the AI fit and falls back to the verified laser-only STL (`"low_confidence": true`).
+     - **Offline / Space Busy?** The scanner **never blocks**: it skips AI, finishes with a **laser-only `final.stl`**, prints a warning, and lets you click **Retry AI** whenever internet returns.
      - **Manual Colab Backup (also supports VGGT):** Download `scans/<name>/keyframes.zip`, run `colab_ai.ipynb` in Google Colab, and upload `mesh.obj`/`ai_mesh.glb` using **Import AI Mesh**.
 
 ---
@@ -203,5 +216,5 @@ python -m unittest tests/test_geometry.py
 - **Hardware unreachable (`192.168.4.x` fails):** Confirm Wi-Fi is on `Scanner3D`, IPv4 is `192.168.4.2`, and Gateway is **empty**.
 - **No internet while on `Scanner3D`:** Make sure Gateway is empty on `Scanner3D`, then check Ethernet or USB phone tethering and click **Check Network**.
 - **LEDs stay ON when commanded OFF (or opposite):** Flip `LIGHTS_ACTIVE_LEVEL` (`HIGH` <-> `LOW`) in `firmware/controller/controller.ino`.
-- **Acrylic plate shows faint laser ghost dots:** Run **1. Masks (SAM 2)** before **2. Laser Cloud**, and keep `scan.min_z_mm` at `-0.5` in `config.json`.
-- **QR code quiz (`http://192.168.4.2:8000/quiz`) won't load on phone:** Check the phone joined `Scanner3D` Wi-Fi and disable mobile data briefly if the phone refuses local HTTP.
+- **Acrylic plate shows faint laser ghost dots:** Run **1. Masks (SAM 2)** before **2. Laser Cloud**, keep `scan.min_z_mm` at `-0.5`, and capture empty-plate glare masks with `python -m scanner.calibrate glare`.
+- **QR code quiz won't load on phone:** The cloud quiz uses mobile data; confirm the QR points to the cloud URL. For the local `/quiz` fallback only, join `Scanner3D` and allow local HTTP.

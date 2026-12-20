@@ -4,7 +4,7 @@
  * What it does:
  *   Shared firmware for all 3 ESP32-CAM AI-Thinker (OV2640) modules.
  *   Connects to the "Scanner3D" Wi-Fi AP with a static IP based on CAM_ID:
- *     CAM_ID 1 -> 192.168.4.11 (Top +38 deg)
+ *     CAM_ID 1 -> 192.168.4.11 (Top +55 deg)
  *     CAM_ID 2 -> 192.168.4.12 (Side 0 deg)
  *     CAM_ID 3 -> 192.168.4.13 (Bottom -32 deg)
  *   Serves XGA (1024x768) JPEG frames with 2 PSRAM buffers and fresh-frame
@@ -18,14 +18,28 @@
  *
  * Example commands (for CAM_ID = 1):
  *   curl http://192.168.4.11/ping
- *   curl http://192.168.4.11/unlock
- *   curl http://192.168.4.11/lock
- *   curl http://192.168.4.11/capture --output test_cam1.jpg
+ *   curl "http://192.168.4.11/unlock?key=<key>"
+ *   curl "http://192.168.4.11/lock?key=<key>"
+ *   curl "http://192.168.4.11/capture?key=<key>" --output test_cam1.jpg
  */
 
 #include <WiFi.h>
 #include <WebServer.h>
 #include "esp_camera.h"
+
+#if __has_include("../secrets.h")
+#include "../secrets.h"
+#else
+#error "Missing firmware/secrets.h. Copy firmware/secrets.example.h to firmware/secrets.h and fill in WIFI_PASSWORD and API_KEY."
+#endif
+
+constexpr bool is_change_me(const char* value, int index = 0) {
+  return index == 9 ? value[index] == '\0'
+                    : value[index] == "CHANGE_ME"[index] && is_change_me(value, index + 1);
+}
+static_assert(sizeof(WIFI_PASSWORD) - 1 >= 8, "WIFI_PASSWORD must be at least 8 characters (WPA2 minimum).");
+static_assert(sizeof(WIFI_PASSWORD) != sizeof("CHANGE_ME") || !is_change_me(WIFI_PASSWORD),
+              "WIFI_PASSWORD is still CHANGE_ME; set it in firmware/secrets.h.");
 
 // ============================================================================
 // CHANGE THIS FOR EACH CAMERA: 1 = Top, 2 = Side, 3 = Bottom
@@ -35,8 +49,6 @@
 // ============================================================================
 // Network configuration
 // ============================================================================
-const char* WIFI_SSID = "Scanner3D";
-const char* WIFI_PASS = "scan12345";
 
 const IPAddress GATEWAY(192, 168, 4, 1);
 const IPAddress SUBNET(255, 255, 255, 0);
@@ -147,7 +159,7 @@ void connectWifi() {
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
   WiFi.config(STATIC_IP, GATEWAY, SUBNET);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   Serial.printf("[Cam%d] Connecting to %s", CAM_ID, WIFI_SSID);
   unsigned long startMs = millis();
@@ -167,6 +179,14 @@ void connectWifi() {
 // ============================================================================
 // HTTP handlers
 // ============================================================================
+bool isAuthorized() {
+  if (!server.hasArg("key") || server.arg("key") != API_KEY) {
+    server.send(403, "text/plain", "error 403 forbidden invalid key");
+    return false;
+  }
+  return true;
+}
+
 void handlePing() {
   char buf[24];
   snprintf(buf, sizeof(buf), "pong cam%d", CAM_ID);
@@ -174,6 +194,7 @@ void handlePing() {
 }
 
 void handleCapture() {
+  if (!isAuthorized()) return;
   if (!cameraReady) {
     server.send(500, "text/plain", "error camera not initialized");
     return;
@@ -199,6 +220,7 @@ void handleCapture() {
 }
 
 void handleLock() {
+  if (!isAuthorized()) return;
   sensor_t* s = esp_camera_sensor_get();
   if (s == nullptr) {
     server.send(500, "text/plain", "error sensor unavailable");
@@ -217,6 +239,7 @@ void handleLock() {
 }
 
 void handleUnlock() {
+  if (!isAuthorized()) return;
   sensor_t* s = esp_camera_sensor_get();
   if (s == nullptr) {
     server.send(500, "text/plain", "error sensor unavailable");

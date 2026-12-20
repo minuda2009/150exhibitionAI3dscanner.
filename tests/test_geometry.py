@@ -2,7 +2,7 @@
 tests/test_geometry.py
 
 What it does:
-  Tests TriScan's core 3D math without requiring ESP32 hardware:
+  Tests the scanner's core 3D math without requiring ESP32 hardware:
     1. Builds a synthetic camera (known K, dist, R_table, t_table) and a
        synthetic vertical cylinder of known radius (25.0 mm) and height (60.0 mm).
     2. Renders synthetic dark + red laser stripe images across rotation steps,

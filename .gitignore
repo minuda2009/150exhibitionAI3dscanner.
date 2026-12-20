@@ -18,3 +18,7 @@ data/quiz_cloud_cache.json
 data/quiz_sync_cache.json
 data/quiz_redeem_queue.json
 data/*.tmp
+
+# Per-machine calibration data; never commit these
+calib/cam*.json
+calib/glare/

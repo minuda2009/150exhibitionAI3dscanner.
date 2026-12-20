@@ -14,5 +14,5 @@ if not exist "node_modules\electron" (
     exit /b 1
 )
 
-echo Starting TriScan 3D Scanner Kiosk...
+echo Starting 3D Scanner Kiosk...
 call npx --no-install electron .

@@ -2,7 +2,7 @@
  * electron/main.js
  *
  * What it does:
- *   Electron kiosk shell for TriScan:
+ *   Electron kiosk shell for the scanner:
  *     - Reads config.json.
  *     - Closes only the user-editable apps_to_close list (never system processes).
  *     - Starts Python FastAPI backend (`python -m backend.server`) writing logs to
@@ -228,7 +228,7 @@ function buildBackendErrorHtml(port, errorMsg) {
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>TriScan Startup Error</title>
+  <title>Startup Error</title>
   <style>
     body { margin: 0; font-family: "Segoe UI", sans-serif; background: #0b0f17; color: #f1f5f9; display: grid; place-items: center; min-height: 100vh; padding: 24px; }
     .box { max-width: 720px; width: 100%; background: #141c2b; border: 1px solid #ef4444; border-radius: 14px; padding: 26px; }
@@ -239,7 +239,7 @@ function buildBackendErrorHtml(port, errorMsg) {
 </head>
 <body>
   <div class="box">
-    <h1>TriScan Backend Did Not Start</h1>
+    <h1>Backend Did Not Start</h1>
     <p>${escapeHtml(errorMsg)}</p>
     <p><strong>1. Test the backend manually in Command Prompt inside the project folder:</strong></p>
     <pre>${escapeHtml(cmd)}</pre>
@@ -282,7 +282,7 @@ function createKioskWindows(port, startupErrorMsg = null) {
       height: 620,
       frame: true,
       autoHideMenuBar: true,
-      title: "TriScan Backend Error",
+      title: "Backend Error",
     });
     const htmlUrl = `data:text/html;charset=utf-8,${encodeURIComponent(
       buildBackendErrorHtml(port, startupErrorMsg)
@@ -301,7 +301,7 @@ function createKioskWindows(port, startupErrorMsg = null) {
     fullscreen: true,
     frame: false,
     autoHideMenuBar: true,
-    title: "TriScan Operator",
+    title: "Operator",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -339,7 +339,7 @@ function createVisitorWindow(port, secondaryDisplay) {
 
   visitorWin = new BrowserWindow({
     ...opts,
-    title: "TriScan Visitor Display",
+    title: "Visitor Display",
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,

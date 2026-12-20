@@ -31,10 +31,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from scanner.common import (
+    DoorOpenError,
     EventEmitter,
     HardwareClient,
     ensure_runtime_dirs,
     load_config,
+    load_glare_mask,
 )
 
 
@@ -44,15 +46,19 @@ class ScanControl:
     def __init__(self) -> None:
         self.stop_event = threading.Event()
         self.pause_event = threading.Event()
+        self.pause_reason: Optional[str] = None
 
-    def pause(self) -> None:
+    def pause(self, reason: str = "operator") -> None:
+        self.pause_reason = reason
         self.pause_event.set()
 
     def resume(self) -> None:
+        self.pause_reason = None
         self.pause_event.clear()
 
     def stop(self) -> None:
         self.stop_event.set()
+        self.pause_reason = None
         self.pause_event.clear()
 
     def wait_if_paused(self, emitter: EventEmitter) -> bool:
@@ -152,6 +158,24 @@ def _move_to(client: HardwareClient, target_deg: float, emitter: EventEmitter) -
     return actual_deg
 
 
+def _door_is_open(client: HardwareClient) -> bool:
+    try:
+        return bool(client.get_status().door_open)
+    except Exception:
+        return False
+
+
+def _pause_for_door(control: ScanControl, emitter: EventEmitter) -> bool:
+    """Pause without releasing the motor. Return False when Stop was requested."""
+    control.pause("door")
+    emitter.emit("door", open=True)
+    emitter.emit("state", door_open=True, paused_reason="door")
+    emitter.log(
+        "Door open. Scan paused. Close the door, check nobody moved the plate, then press Resume."
+    )
+    return control.wait_if_paused(emitter)
+
+
 # ---------------------------------------------------------------------------
 # Live preview: triangulate each laser frame as soon as it is saved, so the
 # Visitor screen can show the object forming dot by dot during the scan.
@@ -166,6 +190,7 @@ class _LivePreview:
         self.stride = max(1, int(cfg.get("processing", {}).get("live_preview_stride", 3)))
         self.enabled = bool(cfg.get("processing", {}).get("live_preview", True))
         self._calib: Dict[int, Any] = {}
+        self._glare: Dict[int, Any] = {}
         self._cam_cfg = {int(c["id"]): c for c in cfg["hardware"]["cameras"]}
 
     def _get_calib(self, cid: int) -> Optional[Dict[str, Any]]:
@@ -178,6 +203,11 @@ class _LivePreview:
             except Exception:
                 self._calib[cid] = None
         return self._calib[cid]
+
+    def _get_glare(self, cid: int) -> Optional[Any]:
+        if cid not in self._glare:
+            self._glare[cid] = load_glare_mask(self.cfg, cid, cid)
+        return self._glare[cid]
 
     def frame(self, cid: int, laser_path: Path, dark_path: Optional[Path], angle_deg: float) -> None:
         if not self.enabled:
@@ -203,6 +233,7 @@ class _LivePreview:
                 angle_deg=angle_deg,
                 cfg=self.cfg,
                 scan_axis=str(cam_cfg.get("laser_scan_axis", "row")),
+                glare_mask_u8=self._get_glare(cid),
             )
             if pts.shape[0] == 0:
                 return
@@ -326,93 +357,155 @@ def run_capture(
         _lock_round_exposure(client, cam_ids, settle_s, emitter)
 
         for step_idx in range(laser_steps):
-            if not control.wait_if_paused(emitter):
-                meta["stopped_early"] = True
-                break
-
-            step_files: Dict[str, Dict[str, str]] = {}
-
-            if use_dark:
-                client.set_laser(0, False)
-                emitter.emit("laser", active_laser=0)
-                for cid in cam_ids:
-                    fname = f"dark_{step_idx:03d}_{current_angle_deg:07.2f}.jpg"
-                    saved = _safe_capture_to_file(
-                        client,
-                        cid,
-                        scan_dir / f"cam{cid}" / fname,
-                        "laser",
-                        "dark",
-                        step_idx,
-                        current_angle_deg,
-                        meta["failed_captures"],
-                        emitter,
-                    )
-                    if saved is not None:
-                        step_files.setdefault(f"cam{cid}", {})["dark"] = fname
-
-            # Turn on one laser at a time so cameras never see another camera's beam.
-            for cid in cam_ids:
-                if control.stop_event.is_set():
+            door_retry = True
+            while door_retry:
+                door_retry = False
+                if not control.wait_if_paused(emitter):
+                    meta["stopped_early"] = True
                     break
-                client.set_laser(cid, True)
-                emitter.emit("laser", active_laser=cid)
-                fname = f"laser_{step_idx:03d}_{current_angle_deg:07.2f}.jpg"
-                saved = _safe_capture_to_file(
-                    client,
-                    cid,
-                    scan_dir / f"cam{cid}" / fname,
-                    "laser",
-                    "laser",
-                    step_idx,
-                    current_angle_deg,
-                    meta["failed_captures"],
-                    emitter,
+
+                if _door_is_open(client):
+                    if not _pause_for_door(control, emitter):
+                        meta["stopped_early"] = True
+                    door_retry = not meta["stopped_early"]
+                    continue
+
+                step_files: Dict[str, Dict[str, str]] = {}
+                door_aborted = False
+
+                if use_dark:
+                    try:
+                        client.set_laser(0, False)
+                    except DoorOpenError:
+                        door_aborted = True
+                    if not door_aborted:
+                        emitter.emit("laser", active_laser=0)
+                        for cid in cam_ids:
+                            if control.stop_event.is_set():
+                                break
+                            fname = f"dark_{step_idx:03d}_{current_angle_deg:07.2f}.jpg"
+                            saved = _safe_capture_to_file(
+                                client,
+                                cid,
+                                scan_dir / f"cam{cid}" / fname,
+                                "laser",
+                                "dark",
+                                step_idx,
+                                current_angle_deg,
+                                meta["failed_captures"],
+                                emitter,
+                            )
+                            if saved is not None:
+                                step_files.setdefault(f"cam{cid}", {})["dark"] = fname
+                            if _door_is_open(client):
+                                door_aborted = True
+                                break
+
+                # Turn on one laser at a time so cameras never see another camera's beam.
+                if not door_aborted and not control.stop_event.is_set():
+                    for cid in cam_ids:
+                        if control.stop_event.is_set():
+                            break
+                        if _door_is_open(client):
+                            door_aborted = True
+                            break
+                        try:
+                            client.set_laser(cid, True)
+                        except DoorOpenError:
+                            door_aborted = True
+                            break
+                        emitter.emit("laser", active_laser=cid)
+                        fname = f"laser_{step_idx:03d}_{current_angle_deg:07.2f}.jpg"
+                        saved = _safe_capture_to_file(
+                            client,
+                            cid,
+                            scan_dir / f"cam{cid}" / fname,
+                            "laser",
+                            "laser",
+                            step_idx,
+                            current_angle_deg,
+                            meta["failed_captures"],
+                            emitter,
+                        )
+                        try:
+                            client.set_laser(cid, False)
+                        except DoorOpenError:
+                            pass
+                        emitter.emit("laser", active_laser=0)
+                        if saved is not None:
+                            step_files.setdefault(f"cam{cid}", {})["laser"] = fname
+                            dark_name = step_files.get(f"cam{cid}", {}).get("dark")
+                            live_preview.frame(
+                                cid,
+                                scan_dir / f"cam{cid}" / fname,
+                                (scan_dir / f"cam{cid}" / dark_name) if dark_name else None,
+                                current_angle_deg,
+                            )
+                        if _door_is_open(client):
+                            door_aborted = True
+                            break
+
+                if control.stop_event.is_set():
+                    meta["stopped_early"] = True
+                    break
+
+                if door_aborted or _door_is_open(client):
+                    # The slice may be partial; keep the angle and redo the whole step.
+                    if not _pause_for_door(control, emitter):
+                        meta["stopped_early"] = True
+                        break
+                    door_retry = True
+                    continue
+
+                meta["steps"].append(
+                    {
+                        "round": "laser",
+                        "step": step_idx,
+                        "angle_deg": round(current_angle_deg, 2),
+                        "files": step_files,
+                    }
                 )
-                client.set_laser(cid, False)
-                emitter.emit("laser", active_laser=0)
-                if saved is not None:
-                    step_files.setdefault(f"cam{cid}", {})["laser"] = fname
-                    dark_name = step_files.get(f"cam{cid}", {}).get("dark")
-                    live_preview.frame(
-                        cid,
-                        scan_dir / f"cam{cid}" / fname,
-                        (scan_dir / f"cam{cid}" / dark_name) if dark_name else None,
-                        current_angle_deg,
-                    )
 
-            meta["steps"].append(
-                {
-                    "round": "laser",
-                    "step": step_idx,
-                    "angle_deg": round(current_angle_deg, 2),
-                    "files": step_files,
-                }
-            )
+                completed_units += 1
+                elapsed = time.monotonic() - t_start
+                avg_per_unit = elapsed / max(1, completed_units)
+                eta_s = max(0.0, (total_units - completed_units) * avg_per_unit)
+                pct = (completed_units / total_units) * 100.0
+                emitter.emit(
+                    "progress",
+                    round="laser",
+                    step=step_idx + 1,
+                    total_steps=laser_steps,
+                    percent=round(pct, 1),
+                    eta_s=round(eta_s, 1),
+                    angle_deg=round(current_angle_deg, 2),
+                    message=f"Laser round step {step_idx + 1}/{laser_steps}",
+                )
 
-            completed_units += 1
-            elapsed = time.monotonic() - t_start
-            avg_per_unit = elapsed / max(1, completed_units)
-            eta_s = max(0.0, (total_units - completed_units) * avg_per_unit)
-            pct = (completed_units / total_units) * 100.0
-            emitter.emit(
-                "progress",
-                round="laser",
-                step=step_idx + 1,
-                total_steps=laser_steps,
-                percent=round(pct, 1),
-                eta_s=round(eta_s, 1),
-                angle_deg=round(current_angle_deg, 2),
-                message=f"Laser round step {step_idx + 1}/{laser_steps}",
-            )
-
-            if control.stop_event.is_set():
-                meta["stopped_early"] = True
+            if meta["stopped_early"]:
                 break
 
             # Advance turntable to the next absolute angle (reaching 360 deg at end of round).
             target_angle_deg += step_deg
-            current_angle_deg = _move_to(client, target_angle_deg, emitter)
+            while True:
+                if not control.wait_if_paused(emitter):
+                    meta["stopped_early"] = True
+                    break
+                if _door_is_open(client):
+                    if not _pause_for_door(control, emitter):
+                        meta["stopped_early"] = True
+                        break
+                    continue
+                try:
+                    current_angle_deg = _move_to(client, target_angle_deg, emitter)
+                    break
+                except DoorOpenError:
+                    # Firmware holds the coils and keeps the step counter on actual steps.
+                    if not _pause_for_door(control, emitter):
+                        meta["stopped_early"] = True
+                        break
+            if meta["stopped_early"]:
+                break
             emitter.emit("angle", angle_deg=current_angle_deg)
 
             if step_idx % 10 == 0:
@@ -433,8 +526,17 @@ def run_capture(
             _lock_round_exposure(client, cam_ids, settle_s, emitter)
 
             for step_idx in range(photo_steps):
-                if not control.wait_if_paused(emitter):
-                    meta["stopped_early"] = True
+                while True:
+                    if not control.wait_if_paused(emitter):
+                        meta["stopped_early"] = True
+                        break
+                    if _door_is_open(client):
+                        if not _pause_for_door(control, emitter):
+                            meta["stopped_early"] = True
+                            break
+                        continue
+                    break
+                if meta["stopped_early"]:
                     break
 
                 step_files = {}
@@ -485,8 +587,30 @@ def run_capture(
                     meta["stopped_early"] = True
                     break
 
+                if _door_is_open(client):
+                    if not _pause_for_door(control, emitter):
+                        meta["stopped_early"] = True
+                        break
+
                 target_angle_deg += photo_deg
-                current_angle_deg = _move_to(client, target_angle_deg, emitter)
+                while True:
+                    if not control.wait_if_paused(emitter):
+                        meta["stopped_early"] = True
+                        break
+                    if _door_is_open(client):
+                        if not _pause_for_door(control, emitter):
+                            meta["stopped_early"] = True
+                            break
+                        continue
+                    try:
+                        current_angle_deg = _move_to(client, target_angle_deg, emitter)
+                        break
+                    except DoorOpenError:
+                        if not _pause_for_door(control, emitter):
+                            meta["stopped_early"] = True
+                            break
+                if meta["stopped_early"]:
+                    break
                 emitter.emit("angle", angle_deg=current_angle_deg)
 
         meta["completed"] = not meta["stopped_early"]

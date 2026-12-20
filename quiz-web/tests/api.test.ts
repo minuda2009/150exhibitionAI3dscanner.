@@ -119,7 +119,7 @@ describe("rounds and health", () => {
     expectStatus(result, 200);
     expect(result.body).toMatchObject({
       ok: true,
-      service: "triscan-quiz",
+      service: "scanner-quiz",
       colombo_hour: HOUR,
       draw_mode: "operator",
       question_count: 8,
