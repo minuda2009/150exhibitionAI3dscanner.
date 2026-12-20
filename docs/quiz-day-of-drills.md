@@ -29,7 +29,7 @@ Estimated time: **20 minutes**.
 | 1 | On the Preview deployment, open health, leaderboard, and the operator clock. | Preview is reachable and the clock is correct. | Health returns `ok: true`; the leaderboard hour matches the current Asia/Colombo hour. |
 | 2 | Play one full round on a phone and submit it. | Quiz load, round token, submit, and Upstash writes work. | The result screen appears and the nickname appears on the Preview leaderboard. |
 | 3 | Wait until the Asia/Colombo hour closes at about `:00`. | The real hour boundary is being used; no shortcut changes hour logic. | The operator screen shows the closed hour; a draw before `:00` is refused as still open. |
-| 4 | Draw the closed hour with the operator token. | Operator authentication and draw creation work. | The response state is `drawn`; no token or raw code is shown in notes or chat. |
+| 4 | Draw the closed hour with the operator token. Start this drill at about :50 Colombo time so the hour closes within 10 minutes. | Operator authentication and draw creation work. | The response state is `drawn`; no token or raw code is shown in notes or chat. |
 | 5 | Confirm the winner screen. | The winner is selected and displayed. | The winner nickname and score match the draw response. |
 | 6 | Verify the claim online. | Online claim verification works with the operator token. | The card shows `valid: true` and the winner details. |
 | 7 | Redeem the claim online. | Online redemption and the idempotency guard work. | The redeem returns `ok: true`; reloading the claim shows it as redeemed. |
@@ -42,7 +42,7 @@ Run after Drill A. Estimated time: **20–25 minutes**.
 
 | # | Action | Proves | Pass condition |
 |---:|---|---|---|
-| 1 | While Preview is online, sync a known-good claim from a previous hour into the laptop cache. Record only the nickname, hour, and masked code. | The laptop has a fresh offline reference without storing a raw code in notes. | The sync succeeds and the cache age is fresh. |
+| 1 | Use a test claim created in Preview or demo mode, never a real winner's code. While Preview is online, sync that test claim into the laptop cache. Record only the nickname, hour, and masked code. | The laptop has a fresh offline reference without storing a raw code in notes. | The sync succeeds and the cache age is fresh. |
 | 2 | Start the current hour and submit one player entry on Preview. | The current hour has a live entry before the connection is lost. | The entry appears on the Preview leaderboard. |
 | 3 | Disconnect only the laptop's internet link, keeping `Scanner3D` connected. **Ethernet:** unplug the cable, or open **Settings -> Network & internet -> Ethernet** and disable the adapter. **Phone tether:** disable USB tethering on the phone, or unplug the USB cable. Do not disconnect Wi-Fi `Scanner3D`. | The laptop can reach hardware but not the cloud. | `Test-NetConnection 1.1.1.1 -Port 443` fails; `Test-NetConnection 192.168.4.1 -Port 80` succeeds; **Check Network** shows hardware reachable and internet unreachable. |
 | 4 | Verify the known-good claim offline. | Local cache verification works without the cloud. | The card shows `Valid` and the decision line is exactly `OK to give the print slot (offline check)`. |

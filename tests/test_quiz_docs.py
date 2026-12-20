@@ -115,6 +115,17 @@ def test_drills_have_timing_and_disconnect_steps() -> None:
     assert "1.1.1.1" in text
     assert "192.168.4.1" in text
     assert "no shortcut changes hour logic" in text
+    assert "Start this drill at about :50 Colombo time so the hour closes within 10 minutes." in text
+
+
+def test_drill_b_uses_a_test_claim_not_a_real_winner_code() -> None:
+    text = DRILLS.read_text(encoding="utf-8")
+    assert "Use a test claim created in Preview or demo mode, never a real winner's code." in text
+
+
+def test_quiz_web_gitignore_ignores_env_local() -> None:
+    lines = (ROOT / "quiz-web" / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ".env.local" in [line.strip() for line in lines]
 
 
 def test_drills_use_masked_codes_and_final_raw_code_check() -> None:
