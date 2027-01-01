@@ -40,6 +40,9 @@ constexpr bool is_change_me(const char* value, int index = 0) {
 static_assert(sizeof(WIFI_PASSWORD) - 1 >= 8, "WIFI_PASSWORD must be at least 8 characters (WPA2 minimum).");
 static_assert(sizeof(WIFI_PASSWORD) != sizeof("CHANGE_ME") || !is_change_me(WIFI_PASSWORD),
               "WIFI_PASSWORD is still CHANGE_ME; set it in firmware/secrets.h.");
+static_assert(sizeof(API_KEY) - 1 > 0, "API_KEY must not be empty; set it in firmware/secrets.h.");
+static_assert(sizeof(API_KEY) != sizeof("CHANGE_ME") || !is_change_me(API_KEY),
+              "API_KEY is still CHANGE_ME; set it in firmware/secrets.h.");
 
 // ============================================================================
 // CHANGE THIS FOR EACH CAMERA: 1 = Top, 2 = Side, 3 = Bottom

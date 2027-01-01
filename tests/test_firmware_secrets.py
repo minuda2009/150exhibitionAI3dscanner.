@@ -36,6 +36,15 @@ def test_controller_and_camera_require_secrets_header() -> None:
         assert "WIFI_PASSWORD is still CHANGE_ME" in text
 
 
+def test_firmware_rejects_empty_or_placeholder_api_key() -> None:
+    for path in (CONTROLLER, CAMERA):
+        text = path.read_text(encoding="utf-8")
+        assert "static_assert(sizeof(API_KEY) - 1 > 0" in text
+        assert "API_KEY must not be empty" in text
+        assert 'sizeof(API_KEY) != sizeof("CHANGE_ME") || !is_change_me(API_KEY)' in text
+        assert "API_KEY is still CHANGE_ME" in text
+
+
 def test_controller_ap_is_hidden_and_limited_to_five_clients() -> None:
     text = CONTROLLER.read_text(encoding="utf-8")
     assert "const int AP_MAX_CLIENTS = 5;" in text
