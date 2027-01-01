@@ -59,11 +59,13 @@ from scanner.calibrate import (
 from scanner.capture import ScanControl, run_capture
 from scanner.common import (
     DoorOpenError,
+    HardwareAllOffError,
     board_params,
     ROOT_DIR,
     EventEmitter,
     HardwareClient,
     check_internet_reachable,
+    has_hardware_secrets,
     data_file_path,
     ensure_runtime_dirs,
     get_camera_cfg,
@@ -691,21 +693,20 @@ def _normalize_client_ip(host: str) -> str:
     return h
 
 
-def _safe_all_off(cfg: Dict[str, Any], hub: Optional[ScannerHub] = None) -> None:
-    """Turn off all lasers and the LED lamp and release stepper coils; ignore errors."""
+def _safe_all_off(cfg: Dict[str, Any], hub: Optional[ScannerHub] = None) -> Dict[str, Any]:
+    """Stop the active job and reach real hardware even while Demo mode is on."""
     if hub is not None and hub.scan_control is not None:
         try:
             hub.scan_control.stop()
         except Exception:
             pass
-    if hub is None or not hub.state.get("demo_mode", False):
-        try:
-            HardwareClient(cfg).all_off()
-        except Exception:
-            pass
+    configured = has_hardware_secrets(cfg)
+    if configured:
+        HardwareClient(cfg).all_off(confirm=True)
     if hub is not None:
         hub.emit("laser", {"active_laser": 0})
         hub.emit("lights", {"on": False})
+    return {"configured": configured, "confirmed": configured}
 
 
 # =============================================================================
@@ -856,7 +857,10 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
             yield
         finally:
             quiz_sync.stop()
-            _safe_all_off(cfg, hub)
+            try:
+                _safe_all_off(cfg, hub)
+            except Exception as exc:
+                hub.make_emitter().log(f"All-off failed during shutdown: {exc}", level="warn")
 
     app = FastAPI(title="3D Scanner API", lifespan=lifespan)
     _, scans_dir = ensure_runtime_dirs(cfg)
@@ -1046,15 +1050,21 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
         }
 
     @app.post("/api/demo")
-    def set_demo_mode(enabled: bool = True, door_open: Optional[bool] = None) -> Dict[str, Any]:
-        hub.state["demo_mode"] = bool(enabled)
+    def set_demo_mode(enabled: Optional[bool] = None, door_open: Optional[bool] = None) -> Dict[str, Any]:
+        if enabled is None and door_open is None:
+            enabled = True
+        if enabled is not None:
+            if bool(enabled) != bool(hub.state["demo_mode"]) and hub.active_job is not None:
+                raise HTTPException(status_code=409, detail="Cannot change demo mode while a job is running.")
+            hub.state["demo_mode"] = bool(enabled)
         if door_open is not None:
             hub.state["demo_door_open"] = bool(door_open)
         hub.emit("state", {
-            "demo_mode": bool(enabled),
+            "demo_mode": bool(hub.state["demo_mode"]),
             "door_open": bool(hub.state.get("demo_door_open", False)),
         })
-        hub.make_emitter().log(f"Demo mode {'ENABLED' if enabled else 'DISABLED'}.")
+        if enabled is not None:
+            hub.make_emitter().log(f"Demo mode {'ENABLED' if enabled else 'DISABLED'}.")
         return {
             "demo_mode": hub.state["demo_mode"],
             "door_open": bool(hub.state.get("demo_door_open", False)),
@@ -1115,8 +1125,11 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/hardware/all-off")
     def hardware_all_off() -> Dict[str, Any]:
-        _safe_all_off(cfg, hub)
-        return {"ok": True}
+        try:
+            result = _safe_all_off(cfg, hub)
+        except HardwareAllOffError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {"ok": True, **result}
 
     # -------------------------------------------------------------------------
     # Turntable scale
@@ -1284,8 +1297,16 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     def stop_scan() -> Dict[str, Any]:
         if hub.scan_control is not None:
             hub.scan_control.stop()
+        all_off_error: Optional[HardwareAllOffError] = None
+        result: Dict[str, Any] = {"configured": False, "confirmed": False}
+        try:
+            result = _safe_all_off(cfg, hub)
+        except HardwareAllOffError as exc:
+            all_off_error = exc
         hub.emit("state", {"paused_reason": None})
-        return {"stopping": True}
+        if all_off_error is not None:
+            raise HTTPException(status_code=503, detail=str(all_off_error)) from all_off_error
+        return {"stopping": True, "all_off_confirmed": bool(result.get("confirmed"))}
 
     # -------------------------------------------------------------------------
     # Calibration Wizard API

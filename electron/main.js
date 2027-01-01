@@ -136,17 +136,17 @@ function stopBackend() {
   backendProc = null;
 }
 
-function sendHardwareAllOff(port, maxWaitMs = 2000) {
-  return new Promise((resolve) => {
+function sendHardwareAllOff(port, maxWaitMs = 8000) {
+  return new Promise((resolve, reject) => {
     let settled = false;
-    const done = () => {
-      if (!settled) {
-        settled = true;
-        resolve();
-      }
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve();
     };
 
-    const timer = setTimeout(done, maxWaitMs);
+    const timer = setTimeout(() => finish(new Error("All-off request timed out.")), maxWaitMs);
     const req = http.request(
       {
         hostname: "127.0.0.1",
@@ -156,21 +156,32 @@ function sendHardwareAllOff(port, maxWaitMs = 2000) {
         timeout: maxWaitMs,
       },
       (res) => {
-        res.resume();
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          body += chunk;
+        });
         res.on("end", () => {
           clearTimeout(timer);
-          done();
+          let payload = null;
+          try {
+            payload = JSON.parse(body);
+          } catch (_) {
+            payload = null;
+          }
+          const ok = res.statusCode >= 200 && res.statusCode < 300 && payload && payload.ok === true;
+          finish(ok ? null : new Error(`All-off not confirmed (HTTP ${res.statusCode}).`));
         });
       }
     );
-    req.on("error", () => {
+    req.on("error", (err) => {
       clearTimeout(timer);
-      done();
+      finish(err);
     });
     req.on("timeout", () => {
       req.destroy();
       clearTimeout(timer);
-      done();
+      finish(new Error("All-off request timed out."));
     });
     req.end();
   });
@@ -179,9 +190,9 @@ function sendHardwareAllOff(port, maxWaitMs = 2000) {
 async function allOffThenStopBackend(port) {
   if (backendProc && !backendProc.killed) {
     try {
-      await sendHardwareAllOff(port, 2000);
-    } catch (_) {
-      // Ignore errors; always proceed to stop backend cleanly.
+      await sendHardwareAllOff(port);
+    } catch (err) {
+      console.error(`[kiosk] ${err.message}`);
     }
   }
   stopBackend();

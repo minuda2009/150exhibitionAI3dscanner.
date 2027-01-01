@@ -47,13 +47,24 @@ class DoorOpenError(RuntimeError):
     """Controller refused a motion/laser command because the door is open."""
 
 
-def require_hardware_secrets(cfg: Dict[str, Any]) -> None:
-    """Refuse real-hardware use until the local secret file is configured."""
+class HardwareAllOffError(RuntimeError):
+    """The controller did not confirm lasers, lights, and coils are off."""
+
+
+def has_hardware_secrets(cfg: Dict[str, Any]) -> bool:
+    """Return True when config.local.json has non-placeholder hardware secrets."""
     hw = cfg.get("hardware", {})
     for field in ("wifi_password", "api_secret"):
         value = str(hw.get(field) or "").strip()
         if not value or value == "CHANGE_ME":
-            raise RuntimeError(REAL_HARDWARE_SECRETS_ERROR)
+            return False
+    return True
+
+
+def require_hardware_secrets(cfg: Dict[str, Any]) -> None:
+    """Refuse real-hardware use until the local secret file is configured."""
+    if not has_hardware_secrets(cfg):
+        raise RuntimeError(REAL_HARDWARE_SECRETS_ERROR)
 
 
 def mask_secrets(text: str, cfg: Optional[Dict[str, Any]] = None) -> str:
@@ -789,13 +800,34 @@ class HardwareClient:
     def release_motor(self) -> None:
         self._get_text(self._controller_url("/release"))
 
-    def all_off(self) -> None:
-        """Best-effort shutdown: switch all lasers/lights off and release coils."""
+    def all_off(self, confirm: bool = False) -> None:
+        """Switch all lasers/lights off and release coils.
+
+        confirm=True is the safety-critical path used by stop/exit: it requires
+        a successful /all_off reply and reads /status back before returning.
+        """
         try:
-            self.session.get(self._controller_url("/all_off"), timeout=1.5)
+            resp = self.session.get(self._controller_url("/all_off"), timeout=1.5)
+        except Exception as exc:
+            if confirm:
+                raise HardwareAllOffError(
+                    f"All-off request failed: {self._redact(exc)}"
+                ) from exc
+            resp = None
+        if confirm:
+            if resp is None or resp.status_code != 200 or "ok all_off" not in resp.text.lower():
+                raise HardwareAllOffError("Controller did not acknowledge all-off.")
+            try:
+                status = self.get_status(timeout_s=1.5)
+            except Exception as exc:
+                raise HardwareAllOffError(
+                    f"All-off status read failed: {self._redact(exc)}"
+                ) from exc
+            if any(status.lasers) or status.lights_on or status.coils_energized is not False:
+                raise HardwareAllOffError("Controller did not confirm lasers, lights, and coils off.")
             return
-        except Exception:
-            pass
+        if resp is not None:
+            return
         for fn in (
             lambda: self.set_laser(0, False),
             lambda: self.set_lights(False),
