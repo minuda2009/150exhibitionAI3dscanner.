@@ -415,7 +415,7 @@ class ControllerStatus:
     boot: Optional[str] = None
     reset_reason: Optional[int] = None
     uptime_ms: Optional[int] = None
-    door_open: bool = False
+    door_open: Optional[bool] = None
     coils_energized: Optional[bool] = None
 
 
@@ -513,7 +513,8 @@ class HardwareClient:
         boot = parts.get("boot") or None
         reset_reason = self._opt_int(parts.get("reset"))
         uptime_ms = self._opt_int(parts.get("uptime_ms"))
-        door_open = parts.get("door_open", "0") == "1"
+        door_raw = parts.get("door_open")
+        door_open = None if door_raw is None else door_raw == "1"
         coils_raw = parts.get("coils")
         coils_energized = None if coils_raw is None else coils_raw == "1"
         return ControllerStatus(

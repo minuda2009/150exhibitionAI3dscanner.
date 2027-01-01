@@ -1253,14 +1253,21 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
             )
         if not use_demo:
             try:
-                if HardwareClient(cfg).get_status(timeout_s=1.5).door_open:
-                    raise HTTPException(status_code=409, detail="error 409 door open")
+                status = HardwareClient(cfg).get_status(timeout_s=1.5)
             except DoorOpenError as exc:
                 raise HTTPException(status_code=409, detail="error 409 door open") from exc
-            except HTTPException:
-                raise
-            except Exception:
-                pass
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Cannot read the door sensor. Check the controller and try again.",
+                ) from exc
+            if status.door_open is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Door state unknown. Check the door sensor and controller, then try again.",
+                )
+            if status.door_open:
+                raise HTTPException(status_code=409, detail="error 409 door open")
         control = ScanControl()
 
         def prepare_scan() -> None:
@@ -1308,11 +1315,27 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
                     door_open = bool(hub.state.get("demo_door_open", False))
                     coils_energized = not bool(hub.state.get("demo_motor_released", False))
                 else:
-                    status = HardwareClient(cfg).get_status(timeout_s=1.5)
-                    door_open = bool(status.door_open)
+                    try:
+                        status = HardwareClient(cfg).get_status(timeout_s=1.5)
+                    except Exception as exc:
+                        raise HTTPException(
+                            status_code=503,
+                            detail="Cannot read door and motor state. Check the controller and try again.",
+                        ) from exc
+                    door_open = status.door_open
                     coils_energized = status.coils_energized
+                if door_open is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Door state unknown. Check the door sensor and controller, then try again.",
+                    )
                 if door_open:
                     raise HTTPException(status_code=409, detail="Door open")
+                if coils_energized is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Motor state unknown. Stop and start a new scan.",
+                    )
                 if coils_energized is False:
                     raise HTTPException(
                         status_code=409,

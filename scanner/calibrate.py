@@ -176,7 +176,10 @@ def glare_coverage_percent(mask: np.ndarray) -> float:
 
 
 def _check_door_closed(client: HardwareClient) -> None:
-    if client.get_status().door_open:
+    status = client.get_status()
+    if status.door_open is None:
+        raise RuntimeError("Door state unknown. Check the door sensor before glare calibration.")
+    if status.door_open:
         raise RuntimeError("Door open. Close the door before glare calibration.")
 
 

@@ -160,9 +160,9 @@ def _move_to(client: HardwareClient, target_deg: float, emitter: EventEmitter) -
 
 def _door_is_open(client: HardwareClient) -> bool:
     try:
-        return bool(client.get_status().door_open)
+        return client.get_status().door_open is not False
     except Exception:
-        return False
+        return True
 
 
 def _pause_for_door(control: ScanControl, emitter: EventEmitter) -> bool:
