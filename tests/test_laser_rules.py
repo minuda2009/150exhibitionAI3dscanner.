@@ -63,3 +63,18 @@ def test_firmware_has_all_off_only_and_single_laser_rule() -> None:
     text = CONTROLLER.read_text(encoding="utf-8")
     assert 'server.send(400, "text/plain", "error id=0 is all-off only");' in text
     assert "setLaser(i, i == id - 1);" in text
+
+
+def test_firmware_turns_lasers_off_before_motion() -> None:
+    text = CONTROLLER.read_text(encoding="utf-8")
+    for handler in ("handleStep", "handleGoto", "handleZero", "handleRelease"):
+        start = text.index(f"void {handler}()")
+        end = text.find("\nvoid ", start + 1)
+        assert "allLasersOff();" in text[start : end if end != -1 else len(text)], handler
+
+
+def test_step_route_clears_active_laser(client) -> None:
+    client.post("/api/hardware/laser", json={"id": 1, "on": True})
+    assert client.get("/api/health").json()["state"]["active_laser"] == 1
+    client.post("/api/hardware/step", json={"deg": 2})
+    assert client.get("/api/health").json()["state"]["active_laser"] == 0

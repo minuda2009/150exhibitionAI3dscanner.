@@ -143,6 +143,17 @@ def test_get_status_parses_door_open_and_coils() -> None:
     assert status.coils_energized is False
 
 
+def test_release_motor_turns_lasers_off_first() -> None:
+    client = HardwareClient(_cfg())
+    session = RecordingSession()
+    client.session = session
+
+    client.release_motor()
+
+    assert any("/laser?id=0&on=0" in url for url in session.urls)
+    assert any("/release" in url for url in session.urls)
+
+
 def test_door_open_error_is_raised_for_laser_on() -> None:
     client = HardwareClient(_cfg())
 

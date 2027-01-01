@@ -602,6 +602,7 @@ class HardwareClient:
         return self._goto(target, status)
 
     def _goto(self, target_deg: float, status_before: ControllerStatus) -> float:
+        self.set_laser(0, False)
         current_deg = self._angle_from_status(status_before)
         distance = target_deg - current_deg
         if distance > MAX_MOVE_DEG + MAX_MOVE_TOL_DEG:
@@ -781,6 +782,7 @@ class HardwareClient:
         self._get_text(self._controller_url(f"/lights?on={on_int}"))
 
     def zero_plate(self) -> float:
+        self.set_laser(0, False)
         self._get_text(self._controller_url("/zero"))
         # Remember the boot id here: a restart later in the scan is then detectable.
         status = self.get_status()
@@ -803,6 +805,7 @@ class HardwareClient:
         self.zero_plate()
 
     def release_motor(self) -> None:
+        self.set_laser(0, False)
         self._get_text(self._controller_url("/release"))
 
     def all_off(self, confirm: bool = False) -> None:

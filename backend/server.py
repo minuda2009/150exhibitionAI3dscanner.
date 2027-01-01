@@ -1109,6 +1109,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
             new_ang = hub.state["angle_deg"] + req.deg
         else:
             new_ang = HardwareClient(cfg).step_deg(req.deg)
+        hub.emit("laser", {"active_laser": 0})
         hub.emit("angle", {"angle_deg": new_ang})
         return {"angle_deg": new_ang}
 
@@ -1116,6 +1117,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     def zero_plate() -> Dict[str, Any]:
         if not hub.state["demo_mode"]:
             HardwareClient(cfg).zero_plate()
+        hub.emit("laser", {"active_laser": 0})
         hub.emit("angle", {"angle_deg": 0.0})
         return {"angle_deg": 0.0}
 
@@ -1125,6 +1127,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
             hub.state["demo_motor_released"] = True
         else:
             HardwareClient(cfg).release_motor()
+        hub.emit("laser", {"active_laser": 0})
         return {"released": True}
 
     @app.post("/api/hardware/all-off")

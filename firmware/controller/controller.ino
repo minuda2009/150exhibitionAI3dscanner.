@@ -286,6 +286,7 @@ void handleStep() {
     server.send(400, "text/plain", "error deg must satisfy 0 < deg <= 45");
     return;
   }
+  allLasersOff();
   if (doorOpen) {
     server.send(409, "text/plain", "error 409 door open");
     return;
@@ -352,6 +353,7 @@ void handleGoto() {
     server.send(400, "text/plain", "error target is behind current angle");
     return;
   }
+  allLasersOff();
   if (doorOpen) {
     server.send(409, "text/plain", "error 409 door open");
     return;
@@ -464,6 +466,7 @@ void handleLights() {
 
 void handleZero() {
   if (!isAuthorized()) return;
+  allLasersOff();
   targetAngleDeg = 0.0;
   currentHalfSteps = 0;
   hasLastStepSeq = false;
@@ -472,6 +475,7 @@ void handleZero() {
 
 void handleRelease() {
   if (!isAuthorized()) return;
+  allLasersOff();
   releaseStepperCoils();
   server.send(200, "text/plain", "ok released");
 }

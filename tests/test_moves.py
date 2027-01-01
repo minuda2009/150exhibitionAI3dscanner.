@@ -94,7 +94,11 @@ class FakeController:
             self.all_off_calls += 1
             return FakeResponse(200, "ok all_off")
         if path == "/laser":
-            self.lasers[int(query["id"]) - 1] = query["on"] == "1"
+            laser_id = int(query["id"])
+            if laser_id == 0:
+                self.lasers = [query["on"] == "1"] * 3
+            else:
+                self.lasers[laser_id - 1] = query["on"] == "1"
             return FakeResponse(200, "ok")
         if path == "/lights":
             self.lights = query["on"] == "1"
