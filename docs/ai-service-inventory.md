@@ -13,6 +13,11 @@ generation, and the optional VGGT point cloud. The cloud quiz is a separate serv
 The scanner never sends hardware commands, configuration files, quiz data, visitor names, or
 claim codes to an AI service. The only object sent automatically is one masked keyframe image.
 
+The AI precheck also opens a TCP connection to `server.internet_check_host` (default
+`1.1.1.1:443`) through `check_internet_reachable()`. It sends no image or application data. The
+cloud quiz uses `quiz.public_url` separately; it is covered by the quiz checklist, not this
+inventory.
+
 ## Services
 
 | Service or model | Runs on | Trigger | Network destination | Data sent | Data returned | Credentials |
