@@ -84,7 +84,8 @@ def test_resume_refused_after_motor_release(tmp_path: Path) -> None:
         _wait_for(client, lambda s: s.get("paused_reason") == "door")
 
         client.post("/api/demo?enabled=true&door_open=false")
-        assert client.post("/api/hardware/release").status_code == 200
+        assert client.post("/api/hardware/release").status_code == 409
+        client.app.state.hub.state["demo_motor_released"] = True
         resumed = client.post("/api/scan/pause")
         assert resumed.status_code == 409
         assert resumed.json()["detail"] == "Plate position lost. Stop and start a new scan."

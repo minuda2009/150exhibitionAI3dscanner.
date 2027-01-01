@@ -33,7 +33,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import cv2
 import numpy as np
@@ -493,14 +493,33 @@ class ScannerHub:
             redact=lambda text: mask_secrets(text, self.cfg),
         )
 
-    def start_background_job(self, name: str, target_fn: Any) -> None:
+    @staticmethod
+    def _busy_error(active_job: str) -> HTTPException:
+        return HTTPException(
+            status_code=409,
+            detail=f"Busy running '{active_job}'. Wait or stop it first.",
+        )
+
+    def assert_idle(self) -> None:
+        """Reject manual hardware or calibration work while a job owns the scanner."""
+        with self.job_lock:
+            active_job = self.active_job
+        if active_job is not None:
+            raise self._busy_error(active_job)
+
+    def start_background_job(
+        self, name: str, target_fn: Any, setup: Optional[Callable[[], None]] = None
+    ) -> None:
         with self.job_lock:
             if self.active_job is not None:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Busy running '{self.active_job}'. Wait or stop it first.",
-                )
+                raise self._busy_error(self.active_job)
             self.active_job = name
+            if setup is not None:
+                try:
+                    setup()
+                except Exception:
+                    self.active_job = None
+                    raise
 
         def runner() -> None:
             emitter = self.make_emitter()
@@ -863,6 +882,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
                 hub.make_emitter().log(f"All-off failed during shutdown: {exc}", level="warn")
 
     app = FastAPI(title="3D Scanner API", lifespan=lifespan)
+    app.state.hub = hub
     _, scans_dir = ensure_runtime_dirs(cfg)
     _ensure_demo_sample_ply(resolve_project_path(cfg["paths"]["sample_ply"]))
 
@@ -888,11 +908,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
         return stale
 
     def apply_turntable_hspr(new_hspr: float, measured: bool = True) -> Dict[str, Any]:
-        if hub.active_job is not None:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Busy running '{hub.active_job}'. Wait or stop it first.",
-            )
+        hub.assert_idle()
         value = float(new_hspr)
         if not 1000.0 <= value <= 200000.0:
             raise HTTPException(status_code=400, detail="hspr must be between 1000 and 200000.")
@@ -1087,6 +1103,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/hardware/lights")
     def test_lights(req: HardwareToggleRequest) -> Dict[str, Any]:
+        hub.assert_idle()
         if not hub.state["demo_mode"]:
             HardwareClient(cfg).set_lights(req.on)
         hub.emit("lights", {"on": req.on})
@@ -1094,6 +1111,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/hardware/laser")
     def test_laser(req: HardwareToggleRequest) -> Dict[str, Any]:
+        hub.assert_idle()
         if req.id == 0 and req.on:
             raise HTTPException(status_code=400, detail="Laser id 0 is all-off only.")
         if req.id < 0 or req.id > 3:
@@ -1105,6 +1123,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/hardware/step")
     def test_step(req: StepRequest) -> Dict[str, Any]:
+        hub.assert_idle()
         if hub.state["demo_mode"]:
             new_ang = hub.state["angle_deg"] + req.deg
         else:
@@ -1115,6 +1134,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/hardware/zero")
     def zero_plate() -> Dict[str, Any]:
+        hub.assert_idle()
         if not hub.state["demo_mode"]:
             HardwareClient(cfg).zero_plate()
         hub.emit("laser", {"active_laser": 0})
@@ -1123,6 +1143,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/hardware/release")
     def release_motor() -> Dict[str, Any]:
+        hub.assert_idle()
         if hub.state["demo_mode"]:
             hub.state["demo_motor_released"] = True
         else:
@@ -1167,6 +1188,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/turntable/confirm")
     def confirm_turntable() -> Dict[str, Any]:
+        hub.assert_idle()
         if not cfg["hardware"].get("hspr_measured", False):
             cfg["hardware"]["hspr_measured"] = True
             save_config(cfg)
@@ -1217,6 +1239,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
     # -------------------------------------------------------------------------
     @app.post("/api/scan/start")
     def start_scan(req: ScanStartRequest) -> Dict[str, Any]:
+        hub.assert_idle()
         scan_name = (req.name or "").strip() or datetime.now().strftime("scan_%Y%m%d_%H%M%S")
         clean_name = "".join(ch for ch in scan_name if ch.isalnum() or ch in "_-")
         if not clean_name:
@@ -1238,11 +1261,13 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
                 raise
             except Exception:
                 pass
-        hub.state["demo_mode"] = use_demo
-        hub.state["paused_reason"] = None
-        hub.state["demo_motor_released"] = False
         control = ScanControl()
-        hub.scan_control = control
+
+        def prepare_scan() -> None:
+            hub.state["demo_mode"] = use_demo
+            hub.state["paused_reason"] = None
+            hub.state["demo_motor_released"] = False
+            hub.scan_control = control
 
         def job(emitter: EventEmitter) -> None:
             if use_demo:
@@ -1269,7 +1294,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
                 raise
             hub.emit("state", {"mode": "idle", "status_text": f"Captured {clean_name}"})
 
-        hub.start_background_job(f"scan:{clean_name}", job)
+        hub.start_background_job(f"scan:{clean_name}", job, setup=prepare_scan)
         return {"started": True, "scan_name": clean_name, "demo": use_demo}
 
     @app.post("/api/scan/pause")
@@ -1344,6 +1369,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/calibration/{cam_id}/intrinsics/capture")
     def calib_capture_intrinsic(cam_id: int) -> Dict[str, Any]:
+        hub.assert_idle()
         calib_dir, _ = ensure_runtime_dirs(cfg)
         out_dir = calib_dir / "raw" / "intrinsics" / f"cam{cam_id}"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1372,6 +1398,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/calibration/{cam_id}/intrinsics/solve")
     def calib_solve_intrinsics(cam_id: int) -> Dict[str, Any]:
+        hub.assert_idle()
         files = list(hub.calib_intrinsics_files[cam_id])
         if not files:
             calib_dir, _ = ensure_runtime_dirs(cfg)
@@ -1391,6 +1418,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/calibration/{cam_id}/laser/capture_pose")
     def calib_capture_laser_pose(cam_id: int) -> Dict[str, Any]:
+        hub.assert_idle()
         calib_dir, _ = ensure_runtime_dirs(cfg)
         out_dir = calib_dir / "raw" / "laser" / f"cam{cam_id}"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1423,6 +1451,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/calibration/{cam_id}/laser/solve")
     def calib_solve_laser(cam_id: int) -> Dict[str, Any]:
+        hub.assert_idle()
         pairs = list(hub.calib_laser_pairs[cam_id])
         if not pairs:
             calib_dir, _ = ensure_runtime_dirs(cfg)

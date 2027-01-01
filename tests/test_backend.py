@@ -81,7 +81,7 @@ def test_demo_mode_ignores_stale_turntable(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(
         server.ScannerHub,
         "start_background_job",
-        lambda self, name, target: None,
+        lambda self, name, target, setup=None: setup() if setup else None,
     )
 
     app = server.create_app(cfg)
