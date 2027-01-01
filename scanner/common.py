@@ -19,6 +19,7 @@ Example commands:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import logging
 import re
@@ -130,12 +131,81 @@ def manual_hspr_correction(hspr_current: float, degrees_short: float) -> float:
     return float(hspr_current) * 360.0 / (360.0 - short)
 
 
+def _leaf_paths(value: Any, prefix: Tuple[str, ...] = ()) -> List[Tuple[str, ...]]:
+    if isinstance(value, dict):
+        paths: List[Tuple[str, ...]] = []
+        for key, child in value.items():
+            paths.extend(_leaf_paths(child, prefix + (str(key),)))
+        return paths
+    return [prefix]
+
+
+def _path_exists(value: Any, path: Tuple[str, ...]) -> bool:
+    node = value
+    for key in path:
+        if not isinstance(node, dict) or key not in node:
+            return False
+        node = node[key]
+    return True
+
+
+def _get_path(value: Any, path: Tuple[str, ...]) -> Any:
+    node = value
+    for key in path:
+        node = node[key]
+    return node
+
+
+def _set_path(value: Dict[str, Any], path: Tuple[str, ...], new_value: Any) -> None:
+    node = value
+    for key in path[:-1]:
+        child = node.get(key)
+        if not isinstance(child, dict):
+            child = {}
+            node[key] = child
+        node = child
+    node[path[-1]] = new_value
+
+
+def _delete_path(value: Dict[str, Any], path: Tuple[str, ...]) -> None:
+    node = value
+    parents: List[Tuple[Dict[str, Any], str]] = []
+    for key in path[:-1]:
+        child = node.get(key)
+        if not isinstance(child, dict):
+            return
+        parents.append((node, key))
+        node = child
+    node.pop(path[-1], None)
+    for parent, key in reversed(parents):
+        child = parent.get(key)
+        if isinstance(child, dict) and not child:
+            parent.pop(key, None)
+
+
+def _without_local_overrides(cfg: Dict[str, Any], path: Path) -> Dict[str, Any]:
+    """Return a copy with config.local.json leaf values reverted to config.json."""
+    local_path = path.with_name("config.local.json")
+    if not local_path.exists():
+        return copy.deepcopy(cfg)
+    local = json.loads(local_path.read_text(encoding="utf-8"))
+    base = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    clean = copy.deepcopy(cfg)
+    for leaf in _leaf_paths(local):
+        if _path_exists(base, leaf):
+            _set_path(clean, leaf, copy.deepcopy(_get_path(base, leaf)))
+        else:
+            _delete_path(clean, leaf)
+    return clean
+
+
 def save_config(cfg: Dict[str, Any], config_path: Optional[Path] = None) -> Path:
-    """Write config.json atomically so a crash cannot leave a half-written file."""
+    """Write config.json atomically without persisting config.local.json values."""
     path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
+    clean = _without_local_overrides(cfg, path)
     tmp = path.with_suffix(path.suffix + ".tmp")
     with tmp.open("w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2)
+        json.dump(clean, f, indent=2)
         f.write("\n")
     tmp.replace(path)
     return path
