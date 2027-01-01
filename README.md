@@ -221,6 +221,7 @@ The command captures each camera with one laser at a time on the empty plate. It
      - **Quality gate:** The scanner scales by height ratio, scores `6 × 24 = 144` initial orientations on ~2,000 points, and runs Open3D ICP with scaling on the best 5. If `fitness < 0.3`, `RMSE > 5 mm`, or scale drifts by `> ±15%`, it rejects the AI fit and falls back to the verified laser-only STL (`"low_confidence": true`).
      - **Offline / Space Busy?** The scanner **never blocks**: it skips AI, finishes with a **laser-only `final.stl`**, prints a warning, and lets you click **Retry AI** whenever internet returns.
      - **Manual Colab Backup (also supports VGGT):** Download `scans/<name>/keyframes.zip`, run `colab_ai.ipynb` in Google Colab, and upload `mesh.obj`/`ai_mesh.glb` using **Import AI Mesh**.
+     - **What leaves the laptop:** See [`docs/ai-service-inventory.md`](docs/ai-service-inventory.md) for the exact AI services, data sent, credentials, and offline fallback. The proposed hardening work is in [`docs/ai-hardening-plan.md`](docs/ai-hardening-plan.md).
 
 ---
 
