@@ -82,6 +82,19 @@ See [`docs/quiz-offline-checklist.md`](docs/quiz-offline-checklist.md) for the c
 
 Hardware, scan, calibration, processing, demo, and visitor-control API routes (`/api/hardware/*`, `/api/scan/*`, `/api/calibration/*`, `/api/process/*`, `/api/visitor/*`, `/api/demo`) only accept requests from `127.0.0.1` and IPs listed in `server.trusted_ips` in `config.json` (default `["127.0.0.1", "10.0.0.2"]`); untrusted devices such as quiz phones receive `403`. `/quiz`, `/api/quiz/*`, `/visitor/`, and `/ws` stay open.
 
+The backend binds to `127.0.0.1` by default, so only the kiosk laptop can connect. To serve quiz phones or a second visitor laptop, add this to `config.local.json` (do not change the tracked `config.json`):
+
+```json
+{
+  "server": {
+    "host": "0.0.0.0",
+    "trusted_ips": ["127.0.0.1", "10.0.0.2"]
+  }
+}
+```
+
+Add the visitor laptop IP to `trusted_ips` only if it must use operator or visitor-control routes. Quiz and visitor pages remain reachable on the LAN, but phones still cannot control hardware.
+
 ---
 
 ## 4. Installing & Launching (Offline Ready, No CDN)
@@ -95,7 +108,7 @@ Requirements: **Windows 11**, **Python 3.11**, and **Node.js 18+**.
    - Runs `npm install` (installs `electron` and local `three` — **zero CDN used at runtime**)
    - Automatically creates `calib/` and `scans/` folders if missing
 2. Double-click **`start.bat`** anytime to launch the kiosk app:
-   - Starts the FastAPI backend on `0.0.0.0:8000`
+   - Starts the FastAPI backend on `127.0.0.1:8000` (set `server.host` to `0.0.0.0` in `config.local.json` for quiz phones or a second visitor laptop)
    - Opens **Operator** on the main screen and **Visitor** on the 2nd display (if connected).
 3. **Exit Kiosk Mode:** Press **`Ctrl + Shift + Alt + Q`**, then enter PIN **`1234`** (editable in `config.json`). Electron switches off all lasers/lights and releases the motor before closing.
 
@@ -117,7 +130,7 @@ If you want a second laptop plugged into the large TV/projector via an Ethernet 
      - **IP address:** `10.0.0.2`
      - **Subnet mask:** `255.255.255.0`
      - **Gateway:** *(leave EMPTY)*
-4. Start **`start.bat`** on Laptop 1 (the backend listens on all interfaces `0.0.0.0:8000`).
+4. Set `server.host` to `0.0.0.0` in `config.local.json` on Laptop 1, then start **`start.bat`** so the backend accepts the Ethernet visitor laptop.
 5. On Laptop 2, open a browser to:
    - **`http://10.0.0.1:8000/visitor`** and press **`F11`** for fullscreen!
    - Live 3D points, laser sheets, LED glow, final 3-way comparison, and the quiz leaderboard sync live over WebSocket.

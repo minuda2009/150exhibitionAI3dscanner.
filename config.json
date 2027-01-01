@@ -134,7 +134,7 @@
     "sample_ply": "sample_data/demo_cube.ply"
   },
   "server": {
-    "host": "0.0.0.0",
+    "host": "127.0.0.1",
     "port": 8000,
     "demo_step_delay_s": 0.05,
     "internet_check_host": "1.1.1.1",

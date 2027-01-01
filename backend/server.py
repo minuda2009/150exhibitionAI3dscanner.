@@ -2,8 +2,8 @@
 backend/server.py
 
 What it does:
-  Runs the FastAPI + WebSocket backend on 0.0.0.0:8000 for both local
-  Electron kiosk windows and remote visitor/quiz devices:
+  Runs the FastAPI + WebSocket backend on 127.0.0.1:8000 for local Electron
+  kiosk windows. Set server.host to 0.0.0.0 to serve remote visitor/quiz devices:
     - Hardware health, network checks (Scanner3D vs internet adapter), CPU/RAM.
     - Live scan control (Start / Pause / Stop) + full Demo Mode using sample .ply.
     - Interactive Calibration Wizard API (intrinsics, turntable, laser).
@@ -1909,7 +1909,7 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the scanner FastAPI + WebSocket backend.")
-    parser.add_argument("--host", default=None, help="Bind host (default from config.json: 0.0.0.0).")
+    parser.add_argument("--host", default=None, help="Bind host (default from config.json: 127.0.0.1).")
     parser.add_argument("--port", type=int, default=None, help="Bind port (default from config.json: 8000).")
     args = parser.parse_args()
 
