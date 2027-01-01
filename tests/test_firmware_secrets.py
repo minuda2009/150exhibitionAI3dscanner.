@@ -29,7 +29,9 @@ CAMERA_ROUTES = {
 def test_controller_and_camera_require_secrets_header() -> None:
     for path in (CONTROLLER, CAMERA):
         text = path.read_text(encoding="utf-8")
-        assert '#if __has_include("../secrets.h")' in text
+        assert '#if __has_include("secrets.h")' in text
+        assert '#include "secrets.h"' in text
+        assert '#elif __has_include("../secrets.h")' in text
         assert '#include "../secrets.h"' in text
         assert "Missing firmware/secrets.h" in text
         assert "static_assert(sizeof(WIFI_PASSWORD) - 1 >= 8" in text

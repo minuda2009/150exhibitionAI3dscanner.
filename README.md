@@ -42,9 +42,33 @@ This is a benchtop 3D scanner built around a **clear 250 mm acrylic turntable**,
    - If your 5V relay board is active-low, change `LIGHTS_ACTIVE_LEVEL = LOW;` near the top of `controller.ino`.
 3. Flash **`firmware/camera/camera.ino`** three times to the three **ESP32-CAM (AI-Thinker)** boards:
    - Before each upload, edit `#define CAM_ID 1`, then `2`, then `3`.
-   - Copy `firmware/secrets.example.h` to `firmware/secrets.h` once, with the same `WIFI_PASSWORD` and `API_KEY` as the controller. Never commit it.
+   - Copy `firmware/secrets.example.h` to `firmware/secrets.h` once, with the same `WIFI_PASSWORD` and `API_KEY` as the controller. Never commit it. For command-line builds, also copy it beside each sketch (`firmware/controller/secrets.h` and `firmware/camera/secrets.h`); those copies are ignored by git.
    - Select `Board: AI Thinker ESP32-CAM`, enable `PSRAM: Enabled`.
    - Connect `GPIO 0` to `GND` while uploading, then remove the jumper and press Reset.
+
+### Firmware build check with `arduino-cli`
+
+Both sketches must be compiled separately because they target different boards:
+
+| Sketch | Board | FQBN |
+| --- | --- | --- |
+| `firmware/controller` | ESP32 Dev Module (ESP32-WROOM-32) | `esp32:esp32:esp32` |
+| `firmware/camera` | AI Thinker ESP32-CAM | `esp32:esp32:esp32cam` |
+
+Install a core once, then compile both sketches:
+
+```bat
+arduino-cli core install esp32:esp32@3.3.13 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+arduino-cli compile --fqbn esp32:esp32:esp32 firmware\controller
+arduino-cli compile --fqbn esp32:esp32:esp32cam firmware\camera
+```
+
+Repeat with `esp32:esp32@2.0.17` to check the older core. A temporary `secrets.h` is enough for a compile check; never commit it. Verified on 2026-12-15:
+
+| Core | Controller flash / RAM | Camera flash / RAM |
+| --- | --- | --- |
+| 2.0.17 | 768573 bytes (58%) / 45104 bytes (13%) | 845433 bytes (26%) / 49652 bytes (15%) |
+| 3.3.13 | 955313 bytes (72%) / 47832 bytes (14%) | 1053426 bytes (33%) / 60280 bytes (18%) |
 
 ---
 

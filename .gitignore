@@ -10,6 +10,7 @@ quiz-web/.env.*.local
 .vercel/
 config.local.json
 firmware/secrets.h
+firmware/*/build/
 firmware/controller/secrets.h
 firmware/camera/secrets.h
 scans/quiz_cloud_cache.json

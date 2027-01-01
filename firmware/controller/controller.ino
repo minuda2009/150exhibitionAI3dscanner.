@@ -32,7 +32,9 @@
 #include <math.h>
 #include <esp_system.h>
 
-#if __has_include("../secrets.h")
+#if __has_include("secrets.h")
+#include "secrets.h"
+#elif __has_include("../secrets.h")
 #include "../secrets.h"
 #else
 #error "Missing firmware/secrets.h. Copy firmware/secrets.example.h to firmware/secrets.h and fill in WIFI_PASSWORD and API_KEY."
