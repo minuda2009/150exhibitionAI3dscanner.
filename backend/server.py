@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import copy
 import json
 import re
 import shutil
@@ -710,14 +711,72 @@ def _safe_all_off(cfg: Dict[str, Any], hub: Optional[ScannerHub] = None) -> None
 # =============================================================================
 # FastAPI app factory
 # =============================================================================
+_PUBLIC_HARDWARE_FIELDS = (
+    "wifi_ssid",
+    "controller_ip",
+    "controller_port",
+    "laptop_scanner_ip",
+    "http_timeout_s",
+    "step_timeout_s",
+    "capture_retries",
+    "retry_delay_s",
+    "settle_ms",
+    "halfsteps_per_plate_rev",
+    "lights_active_high",
+    "cameras",
+    "hspr_measured",
+)
+_PUBLIC_SERVER_FIELDS = (
+    "host",
+    "port",
+    "demo_step_delay_s",
+    "internet_check_host",
+    "internet_check_port",
+    "internet_check_timeout_s",
+)
+_PUBLIC_QUIZ_FIELDS = ("draw_mode", "claim_window_minutes", "public_url")
+_PUBLIC_KIOSK_FIELDS = (
+    "high_priority",
+    "quiz_win_score",
+    "quiz_question_count",
+    "quiz_seconds_per_question",
+    "demo_mode_default",
+)
+
+
 def public_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """Copy config for browsers without cloud quiz tokens."""
-    safe = json.loads(json.dumps(cfg))
-    quiz = safe.get("quiz")
-    if isinstance(quiz, dict):
-        quiz.pop("operator_token", None)
-        quiz.pop("sync_token", None)
-    return safe
+    """Return only non-secret display/runtime settings for browsers."""
+    hardware = cfg.get("hardware") or {}
+    server = cfg.get("server") or {}
+    quiz = cfg.get("quiz") or {}
+    kiosk = cfg.get("kiosk") or {}
+    return {
+        "project_name": cfg.get("project_name"),
+        "hardware": {
+            key: copy.deepcopy(hardware[key])
+            for key in _PUBLIC_HARDWARE_FIELDS
+            if key in hardware
+        },
+        "scan": copy.deepcopy(cfg.get("scan") or {}),
+        "calibration": copy.deepcopy(cfg.get("calibration") or {}),
+        "processing": copy.deepcopy(cfg.get("processing") or {}),
+        "paths": copy.deepcopy(cfg.get("paths") or {}),
+        "server": {
+            key: copy.deepcopy(server[key])
+            for key in _PUBLIC_SERVER_FIELDS
+            if key in server
+        },
+        "quiz": {
+            key: copy.deepcopy(quiz[key])
+            for key in _PUBLIC_QUIZ_FIELDS
+            if key in quiz
+        },
+        "kiosk": {
+            key: copy.deepcopy(kiosk[key])
+            for key in _PUBLIC_KIOSK_FIELDS
+            if key in kiosk
+        },
+    }
 
 
 _HOUR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}$")
