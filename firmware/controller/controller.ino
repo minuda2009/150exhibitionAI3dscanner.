@@ -422,14 +422,20 @@ void handleLaser() {
     return;
   }
   if (id == 0) {
-    for (int i = 0; i < 3; i++) {
-      setLaser(i, on);
+    if (on) {
+      server.send(400, "text/plain", "error id=0 is all-off only");
+      return;
     }
+    allLasersOff();
   } else {
-    setLaser(id - 1, on);
-  }
-  if (on) {
-    lastLaserCommandMs = millis();
+    if (on) {
+      for (int i = 0; i < 3; i++) {
+        setLaser(i, i == id - 1);
+      }
+      lastLaserCommandMs = millis();
+    } else {
+      setLaser(id - 1, false);
+    }
   }
 
   char buf[48];

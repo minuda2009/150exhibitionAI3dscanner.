@@ -999,7 +999,8 @@ function wireEvents() {
 
   [1, 2, 3].forEach((cid) => {
     $(`btnLaser${cid}`).onclick = async () => {
-      laserStates[cid] = !laserStates[cid];
+      const turningOn = !laserStates[cid];
+      laserStates = turningOn ? { 1: false, 2: false, 3: false, [cid]: true } : { ...laserStates, [cid]: false };
       await api("/api/hardware/laser", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

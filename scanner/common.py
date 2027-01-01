@@ -768,8 +768,13 @@ class HardwareClient:
         )
 
     def set_laser(self, laser_id: int, on: bool) -> None:
+        laser_id = int(laser_id)
+        if laser_id == 0 and on:
+            raise ValueError("Laser id 0 is all-off only.")
+        if laser_id < 0 or laser_id > 3:
+            raise ValueError("Laser id must be 0..3.")
         on_int = 1 if on else 0
-        self._get_text(self._controller_url(f"/laser?id={int(laser_id)}&on={on_int}"))
+        self._get_text(self._controller_url(f"/laser?id={laser_id}&on={on_int}"))
 
     def set_lights(self, on: bool) -> None:
         on_int = 1 if on else 0

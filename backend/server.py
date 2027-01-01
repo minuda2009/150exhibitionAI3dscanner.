@@ -1094,6 +1094,10 @@ def create_app(cfg: Dict[str, Any]) -> FastAPI:
 
     @app.post("/api/hardware/laser")
     def test_laser(req: HardwareToggleRequest) -> Dict[str, Any]:
+        if req.id == 0 and req.on:
+            raise HTTPException(status_code=400, detail="Laser id 0 is all-off only.")
+        if req.id < 0 or req.id > 3:
+            raise HTTPException(status_code=400, detail="Laser id must be 0..3.")
         if not hub.state["demo_mode"]:
             HardwareClient(cfg).set_laser(req.id, req.on)
         hub.emit("laser", {"active_laser": req.id if req.on else 0})
