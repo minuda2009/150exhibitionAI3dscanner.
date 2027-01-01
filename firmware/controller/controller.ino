@@ -58,6 +58,7 @@ const int AP_CHANNEL = 1;
 const int AP_MAX_CLIENTS = 5;
 
 const unsigned long WATCHDOG_TIMEOUT_MS = 30000UL;
+const unsigned long LASER_TIMEOUT_MS = 10000UL;
 
 const IPAddress AP_IP(192, 168, 4, 1);
 const IPAddress AP_GATEWAY(192, 168, 4, 1);
@@ -136,6 +137,7 @@ bool moveInProgress = false;
 bool doorOpen = false;
 unsigned long lastDoorHighMs = 0;
 unsigned long lastCommandMs = 0;
+unsigned long lastLaserCommandMs = 0;
 
 // ============================================================================
 // Hardware helpers
@@ -426,6 +428,9 @@ void handleLaser() {
   } else {
     setLaser(id - 1, on);
   }
+  if (on) {
+    lastLaserCommandMs = millis();
+  }
 
   char buf[48];
   snprintf(buf, sizeof(buf), "ok laser %d %d", id, on ? 1 : 0);
@@ -538,9 +543,14 @@ void loop() {
   server.handleClient();
   serviceDoor();
 
-  bool anyActive = laserState[0] || laserState[1] || laserState[2] || lightsOn || coilsEnergized;
-  if (anyActive && (millis() - lastCommandMs >= WATCHDOG_TIMEOUT_MS)) {
-    allOffAndRelease();
-    Serial.println("[Controller] 30s watchdog timeout: lasers/lights OFF and coils released.");
+  bool anyLaserOn = laserState[0] || laserState[1] || laserState[2];
+  if (anyLaserOn && (millis() - lastLaserCommandMs >= LASER_TIMEOUT_MS)) {
+    allLasersOff();
+    Serial.println("[Controller] 10s laser watchdog timeout: lasers OFF.");
+  }
+  if ((lightsOn || coilsEnergized) && (millis() - lastCommandMs >= WATCHDOG_TIMEOUT_MS)) {
+    setLights(false);
+    releaseStepperCoils();
+    Serial.println("[Controller] 30s watchdog timeout: lights OFF and coils released.");
   }
 }

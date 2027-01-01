@@ -37,7 +37,7 @@ This is a benchtop 3D scanner built around a **clear 250 mm acrylic turntable**,
 2. Flash **`firmware/controller/controller.ino`** to the **ESP32-WROOM-32** (`Board: ESP32 Dev Module`).
    - It creates a **hidden** Wi-Fi AP **`Scanner3D`** at **`192.168.4.1`**, limited to **5 clients**: 3 cameras + laptop = 4, 1 spare. Visitors use mobile data for the quiz, not this AP.
    - Copy `firmware/secrets.example.h` to `firmware/secrets.h` and set `WIFI_PASSWORD` (at least 8 characters) and `API_KEY`. The build stops with a clear error if `firmware/secrets.h` is missing or the password is too short/placeholder. Never commit `firmware/secrets.h`.
-   - Hardware control commands require `?key=<secret>` matching `hardware.api_secret` in `config.local.json`, and a built-in **30 s safety watchdog** automatically switches all lasers and LEDs OFF and releases the motor if no command arrives for 30 s.
+   - Hardware control commands require `?key=<secret>` matching `hardware.api_secret` in `config.local.json`. A built-in **10 s laser watchdog** switches lasers OFF when no laser command arrives for 10 s, and a **30 s watchdog** switches the LED lamp OFF and releases the motor coils.
    - The laptop sends the measured turntable scale with `/config?hspr=...` at start-up and before each scan. Re-flash this sketch after updating the software: `/config` is refused while the motor coils are energised or a move is running, so the backend releases the motor first and then re-zeroes the plate.
    - If your 5V relay board is active-low, change `LIGHTS_ACTIVE_LEVEL = LOW;` near the top of `controller.ino`.
 3. Flash **`firmware/camera/camera.ino`** three times to the three **ESP32-CAM (AI-Thinker)** boards:
